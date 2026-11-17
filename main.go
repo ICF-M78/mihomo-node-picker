@@ -1,11 +1,13 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,14 +24,14 @@ type config struct {
 }
 
 type observation struct {
-	ID           int64  `json:"round_id"`
-	StartedAt    string `json:"started_at"`
-	Group        string `json:"group"`
-	CurNode      string `json:"cur_node"`
-	Candidate    string `json:"candidate"`
-	Status       string `json:"status"`
-	Decision     string `json:"decision"`
-	Error        string `json:"error,omitempty"`
+	ID           int64
+	StartedAt    string
+	Group        string
+	CurNode      string
+	Candidate    string
+	Status       string
+	Decision     string
+	Error        string
 	measurements []measurement
 }
 
@@ -40,13 +42,14 @@ func main() {
 	}
 }
 
-// run 执行并记录一轮观察。Mihomo 接口异常也会写入历史，再以非零状态退出。
+// run 在前台定期执行观察，收到中断信号后结束。
 func run() error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	var options config
+	interval := flag.Duration("interval", 5*time.Minute, "测速间隔，例如 5m")
 	flag.StringVar(&options.controller, "controller", "http://127.0.0.1:9097", "Mihomo 控制接口地址")
 	flag.StringVar(&options.group, "group", "Proxies", "目标策略组")
 	flag.StringVar(&options.testURL, "test-url", "https://www.gstatic.com/generate_204", "测速地址")
@@ -56,7 +59,7 @@ func run() error {
 	flag.StringVar(&options.secretFile, "secret-file", "", "保存 Mihomo 鉴权密钥的文件")
 	flag.Parse()
 
-	if flag.NArg() != 0 || options.timeout < 1 || options.timeout > 65535 || options.threshold < 1 ||
+	if flag.NArg() != 0 || *interval <= 0 || options.timeout < 1 || options.timeout > 65535 || options.threshold < 1 ||
 		strings.TrimSpace(options.group) == "" || options.dbPath == "" ||
 		!validateURL(options.controller, true) || !validateURL(options.testURL, false) {
 		return fmt.Errorf("参数无效，请用 -help 查看配置项")
@@ -97,12 +100,60 @@ func run() error {
 		},
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if _, err := fmt.Fprintf(os.Stdout, "观察模式已启动 · 策略组 %s · 每 %s 测速 · Ctrl+C 停止\n", options.group, *interval); err != nil {
+		return err
+	}
+
+	outputInfo, err := os.Stdout.Stat()
+	if err != nil {
+		return err
+	}
+	refreshStatus := outputInfo.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+
+	nextRound := time.Now().Add(*interval)
+	ticker := time.NewTicker(*interval)
+	defer ticker.Stop()
+
+	// 顺序执行各轮测速，避免上一轮尚未结束时启动下一轮。
+	for ctx.Err() == nil {
+		if _, err := fmt.Fprintln(os.Stdout, "正在测速…"); err != nil {
+			return err
+		}
+		round, err := observeRound(ctx, db, client, options)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if err := printRound(os.Stdout, round, options.threshold); err != nil {
+			return err
+		}
+
+		scheduledAt, err := waitForNextRound(ctx, os.Stdout, ticker.C, nextRound, refreshStatus)
+		if err != nil {
+			return err
+		}
+		nextRound = scheduledAt.Add(*interval)
+	}
+	_, err = fmt.Fprintln(os.Stdout, "测速已停止")
+	return err
+}
+
+// observeRound 测速一轮并保存结果。Mihomo 接口异常记入历史，下一轮继续尝试。
+func observeRound(ctx context.Context, db *sql.DB, client mihomoClient, options config) (observation, error) {
 	round := observation{
 		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Group:     options.group,
 		Status:    "ok",
 	}
-	measureErr := client.measure(options, &round)
+	measureErr := client.measure(ctx, options, &round)
+	if ctx.Err() != nil {
+		return round, nil
+	}
 	if measureErr != nil {
 		round.Status = "api_error"
 		round.Decision = "measurement_unavailable"
@@ -115,12 +166,10 @@ func run() error {
 		round.Decision = observeDecision(round.CurNode, round.Candidate, round.measurements, options.threshold)
 	}
 
-	round.ID, err = saveObservation(db, options, round)
+	roundID, err := saveObservation(db, options, round)
 	if err != nil {
-		return fmt.Errorf("保存本轮测速历史: %w", err)
+		return round, fmt.Errorf("保存本轮测速历史: %w", err)
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(round); err != nil {
-		return err
-	}
-	return measureErr
+	round.ID = roundID
+	return round, nil
 }

@@ -1,14 +1,14 @@
 # Mihomo Node Picker
 
-Clash Verge Rev 的 macOS 节点自动优选工具。定期通过 Mihomo 本机控制接口测量节点延迟，优先选择达标且无 `3x流量` 标记的节点，减少人工切换。
+Clash Verge Rev 的 macOS 节点优选控制台程序。手动启动后，在终端前台定期通过 Mihomo 本机控制接口测量节点延迟，优先选择达标且无 `3x流量` 标记的节点。
 
 仓库：[DongSongg/mihomo-node-picker](https://gitee.com/DongSongg/mihomo-node-picker)。SSH 克隆地址：`git@gitee.com:DongSongg/mihomo-node-picker.git`。
 
-当前可运行单轮观察，保存节点延迟、候选和初步切换判断。自动切换规则待确认。
+当前以前台观察模式运行，保存节点延迟、候选和初步切换判断。自动切换规则待确认。
 
 ## V1 计划
 
-- 用 Go 编译为 macOS 命令行可执行文件。支持手动执行一轮，以及由当前用户的 `launchd` LaunchAgent 在登录后和之后每 5 分钟触发。每轮完成后退出。
+- 用 Go 编译为 macOS 命令行可执行文件。由用户在终端手动启动，立即测速一轮，此后默认每 5 分钟再测一轮。按 Ctrl+C 停止。
 - 通过 Mihomo External Controller API 读取策略组、批量测速、切换节点并回读确认。观察模式正常测速并记录判断结果，跳过切换请求。
 - 用 SQLite 保存测速历史、切换结果和跨轮防抖所需的状态。
 
@@ -22,48 +22,23 @@ Clash Verge Rev 的 macOS 节点自动优选工具。定期通过 Mihomo 本机�
 
 候选选出后，再判断是否切换。候选与当前节点相同则无需切换，当前节点仍达标时优先保持。连续两轮的防抖规则是初步建议，具体触发条件仍待确认。
 
-## 运行观察模式
+## 部署与手动启动
 
-编译并执行一轮。密钥文件放在仓库外，仅当前用户可读。也可用 `MIHOMO_SECRET` 环境变量提供鉴权密钥。
-
-```sh
-./scripts/build.sh
-./mihomo-node-picker -secret-file /绝对路径/mihomo.secret
-```
-
-默认使用本机 `127.0.0.1:9097` 的 `Proxies` 策略组，测速地址为 `https://www.gstatic.com/generate_204`，Mihomo 测速超时为 5000 ms。使用 `-help` 查看可配置项。
-
-程序输出本轮 JSON 摘要，按 `round_id` 可在 `~/Library/Application Support/mihomo-node-picker/history.db` 中查询 `rounds` 表和 `measurements` 表。节点结果的 `ok` 表示成功，`missing` 表示批量响应中缺少该节点，`failed` 表示返回了无效延迟。整轮接口异常记录为 `api_error`，进程返回非零退出码。延迟相同的候选按节点名排序，保证结果可复现。
-
-### LaunchAgent
-
-将下列内容保存为 `~/Library/LaunchAgents/local.mihomo-node-picker.plist`，并替换程序和密钥文件的绝对路径。登录时运行一轮，此后每 300 秒触发。每次执行仍为观察模式。
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>local.mihomo-node-picker</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/绝对路径/mihomo-node-picker</string>
-        <string>-secret-file</string>
-        <string>/绝对路径/mihomo.secret</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>StartInterval</key>
-    <integer>300</integer>
-</dict>
-</plist>
-```
+在项目根目录执行以下命令，构建并安装到 `$HOME/local/mihomo-node-picker/`。更新时再次执行。
 
 ```sh
-plutil -lint "$HOME/Library/LaunchAgents/local.mihomo-node-picker.plist"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.mihomo-node-picker.plist"
+./scripts/deploy.sh
 ```
+
+首次部署会在同一目录创建空的 `mihomo.secret`。填入 Clash Verge Rev 的 Mihomo 控制接口密钥，确认 Clash Verge Rev 已启动后，从任意目录手动启动。
+
+```sh
+"$HOME/local/mihomo-node-picker/mihomo-node-picker" -secret-file "$HOME/local/mihomo-node-picker/mihomo.secret"
+```
+
+默认使用本机 `127.0.0.1:9097` 的 `Proxies` 策略组，测速地址为 `https://www.gstatic.com/generate_204`，Mihomo 测速超时为 5000 ms。用 `-interval` 调整测速间隔，例如 `-interval 1m`。使用 `-help` 查看全部配置项。
+
+终端会提示正在测速，并在两轮之间实时显示下一轮倒计时。每轮结果显示本地时间、轮次、节点延迟和本轮判断。按轮次编号可在 `~/Library/Application Support/mihomo-node-picker/history.db` 中查询 `rounds` 表和 `measurements` 表。节点结果的 `ok` 表示成功，`missing` 表示批量响应中缺少该节点，`failed` 表示返回了无效延迟。整轮接口异常记录为 `api_error`，到下一轮继续尝试。延迟相同的候选按节点名排序，保证结果可复现。
 
 ## 后续版本
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,8 +17,8 @@ type mihomoClient struct {
 	http    *http.Client
 }
 
-func (client mihomoClient) get(path string, result any) error {
-	request, err := http.NewRequest(http.MethodGet, client.baseURL+path, nil)
+func (client mihomoClient) get(ctx context.Context, path string, result any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.baseURL+path, nil)
 	if err != nil {
 		return fmt.Errorf("无法创建 Mihomo 请求")
 	}
@@ -41,11 +42,11 @@ func (client mihomoClient) get(path string, result any) error {
 	return nil
 }
 
-func (client mihomoClient) measure(options config, round *observation) error {
+func (client mihomoClient) measure(ctx context.Context, options config, round *observation) error {
 	var version struct {
 		Version string `json:"version"`
 	}
-	if err := client.get("/version", &version); err != nil {
+	if err := client.get(ctx, "/version", &version); err != nil {
 		return err
 	}
 	if version.Version == "" {
@@ -57,7 +58,7 @@ func (client mihomoClient) measure(options config, round *observation) error {
 		Now string   `json:"now"`
 		All []string `json:"all"`
 	}
-	if err := client.get("/proxies/"+groupPath, &group); err != nil {
+	if err := client.get(ctx, "/proxies/"+groupPath, &group); err != nil {
 		return err
 	}
 	round.CurNode = group.Now
@@ -70,7 +71,7 @@ func (client mihomoClient) measure(options config, round *observation) error {
 		"timeout": {strconv.Itoa(options.timeout)},
 	}
 	var delays map[string]int
-	if err := client.get("/group/"+groupPath+"/delay?"+query.Encode(), &delays); err != nil {
+	if err := client.get(ctx, "/group/"+groupPath+"/delay?"+query.Encode(), &delays); err != nil {
 		return err
 	}
 	if delays == nil {
