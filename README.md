@@ -27,7 +27,7 @@ Clash Verge Rev 的 macOS 节点自动优选工具。定期通过 Mihomo 本机�
 编译并执行一轮。密钥文件放在仓库外，仅当前用户可读。也可用 `MIHOMO_SECRET` 环境变量提供鉴权密钥。
 
 ```sh
-CGO_ENABLED=0 go build -o mihomo-node-picker .
+./scripts/build.sh
 ./mihomo-node-picker -secret-file /绝对路径/mihomo.secret
 ```
 
