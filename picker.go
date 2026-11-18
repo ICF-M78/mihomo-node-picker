@@ -2,6 +2,9 @@ package main
 
 import "strings"
 
+// threeTimesTrafficMarker 是节点名称中的三倍流量标记。
+const threeTimesTrafficMarker = "3x流量"
+
 type measurement struct {
 	name   string
 	delay  int
@@ -21,7 +24,7 @@ func pickCandidate(measurements []measurement, threshold int) string {
 		rank := 2
 		if result.delay < threshold {
 			rank = 0
-			if strings.Contains(result.name, "3x流量") {
+			if strings.Contains(result.name, threeTimesTrafficMarker) {
 				rank = 1
 			}
 		}
@@ -35,7 +38,8 @@ func pickCandidate(measurements []measurement, threshold int) string {
 	return candidate.name
 }
 
-func observeDecision(curNode, candidate string, measurements []measurement, threshold int) string {
+// switchDecision 根据本轮测速和 pickCandidate 选出的候选判断是否切换。
+func switchDecision(curNode, candidate string, measurements []measurement, threshold int) string {
 	if candidate == "" {
 		return "no_valid_delay"
 	}
@@ -44,8 +48,12 @@ func observeDecision(curNode, candidate string, measurements []measurement, thre
 	}
 	for _, result := range measurements {
 		if result.name == curNode && result.status == "ok" && result.delay < threshold {
+			// 当前高倍节点已达标时，优选出的非高倍候选也必然达标。
+			if strings.Contains(curNode, threeTimesTrafficMarker) && !strings.Contains(candidate, threeTimesTrafficMarker) {
+				return "prefer_lower_traffic"
+			}
 			return "current_below_threshold"
 		}
 	}
-	return "switch_policy_pending"
+	return "switch_required"
 }

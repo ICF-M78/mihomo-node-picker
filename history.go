@@ -63,8 +63,8 @@ func openHistory(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// saveObservation 将一轮的摘要和节点结果作为一个事务写入。
-func saveObservation(db *sql.DB, options config, round observation) (int64, error) {
+// saveRound 将一轮的摘要和节点结果作为一个事务写入。
+func saveRound(db *sql.DB, options config, round roundResult) (int64, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
@@ -77,7 +77,7 @@ func saveObservation(db *sql.DB, options config, round observation) (int64, erro
 			cur_node, candidate, status, decision, switch_result, error
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, round.StartedAt, options.controller, options.group, options.testURL, options.timeout, options.threshold,
-		round.CurNode, round.Candidate, round.Status, round.Decision, "observation_only", round.Error)
+		round.CurNode, round.Candidate, round.Status, round.Decision, round.SwitchResult, round.Error)
 	if err != nil {
 		return 0, err
 	}
@@ -99,4 +99,10 @@ func saveObservation(db *sql.DB, options config, round observation) (int64, erro
 		}
 	}
 	return roundID, tx.Commit()
+}
+
+// saveSwitchResult 更新已记录的切换尝试，保留原节点与候选供核对。
+func saveSwitchResult(db *sql.DB, round roundResult) error {
+	_, err := db.Exec("UPDATE rounds SET switch_result = ?, error = ? WHERE id = ?", round.SwitchResult, round.Error, round.ID)
+	return err
 }

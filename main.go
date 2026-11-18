@@ -23,7 +23,7 @@ type config struct {
 	secretFile string
 }
 
-type observation struct {
+type roundResult struct {
 	ID           int64
 	StartedAt    string
 	Group        string
@@ -31,6 +31,7 @@ type observation struct {
 	Candidate    string
 	Status       string
 	Decision     string
+	SwitchResult string
 	Error        string
 	measurements []measurement
 }
@@ -42,14 +43,14 @@ func main() {
 	}
 }
 
-// run 在前台定期执行观察，收到中断信号后结束。
+// run 在前台定期测速和切换，收到中断信号后结束。
 func run() error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	var options config
-	interval := flag.Duration("interval", 5*time.Minute, "测速间隔，例如 5m")
+	interval := flag.Duration("interval", 3*time.Minute, "测速间隔，例如 3m")
 	flag.StringVar(&options.controller, "controller", "http://127.0.0.1:9097", "Mihomo 控制接口地址")
 	flag.StringVar(&options.group, "group", "Proxies", "目标策略组")
 	flag.StringVar(&options.testURL, "test-url", "https://www.gstatic.com/generate_204", "测速地址")
@@ -103,7 +104,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	if _, err := fmt.Fprintf(os.Stdout, "观察模式已启动 · 策略组 %s · 每 %s 测速 · Ctrl+C 停止\n", options.group, *interval); err != nil {
+	if _, err := fmt.Fprintf(os.Stdout, "自动优选已启动 · 策略组 %s · 每 %s 测速 · Ctrl+C 停止\n", options.group, *interval); err != nil {
 		return err
 	}
 
@@ -122,7 +123,7 @@ func run() error {
 		if _, err := fmt.Fprintln(os.Stdout, "正在测速…"); err != nil {
 			return err
 		}
-		round, err := observeRound(ctx, db, client, options)
+		round, err := runRound(ctx, db, client, options)
 		if err != nil {
 			return err
 		}
@@ -143,12 +144,13 @@ func run() error {
 	return err
 }
 
-// observeRound 测速一轮并保存结果。Mihomo 接口异常记入历史，下一轮继续尝试。
-func observeRound(ctx context.Context, db *sql.DB, client mihomoClient, options config) (observation, error) {
-	round := observation{
-		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Group:     options.group,
-		Status:    "ok",
+// runRound 测速一轮并保存结果。Mihomo 接口异常记入历史，下一轮继续尝试。
+func runRound(ctx context.Context, db *sql.DB, client mihomoClient, options config) (roundResult, error) {
+	round := roundResult{
+		StartedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		Group:        options.group,
+		Status:       "ok",
+		SwitchResult: "skipped",
 	}
 	measureErr := client.measure(ctx, options, &round)
 	if ctx.Err() != nil {
@@ -163,13 +165,25 @@ func observeRound(ctx context.Context, db *sql.DB, client mihomoClient, options 
 		if round.Candidate == "" {
 			round.Status = "no_valid_delay"
 		}
-		round.Decision = observeDecision(round.CurNode, round.Candidate, round.measurements, options.threshold)
+		round.Decision = switchDecision(round.CurNode, round.Candidate, round.measurements, options.threshold)
 	}
 
-	roundID, err := saveObservation(db, options, round)
+	if round.Decision == "switch_required" || round.Decision == "prefer_lower_traffic" {
+		round.SwitchResult = "pending"
+	}
+	roundID, err := saveRound(db, options, round)
 	if err != nil {
 		return round, fmt.Errorf("保存本轮测速历史: %w", err)
 	}
 	round.ID = roundID
+	if round.SwitchResult == "pending" {
+		round.SwitchResult, err = client.switchNode(ctx, options.group, round.CurNode, round.Candidate)
+		if err != nil {
+			round.Error = err.Error()
+		}
+		if err := saveSwitchResult(db, round); err != nil {
+			return round, fmt.Errorf("保存切换结果: %w", err)
+		}
+	}
 	return round, nil
 }

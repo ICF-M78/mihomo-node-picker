@@ -39,3 +39,27 @@ func TestPickCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestSwitchDecisionForThreeTimesTraffic(t *testing.T) {
+	const curNode = "香港01 3x流量"
+	for _, test := range []struct {
+		name          string
+		ordinaryDelay int
+		want          string
+	}{
+		{"非三倍节点达标时优先切换", 99, "prefer_lower_traffic"},
+		{"非三倍节点正好100毫秒时保持", 100, "current_below_threshold"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			results := []measurement{
+				{curNode, 50, "ok"},
+				{"香港02 3x流量", 40, "ok"},
+				{"韩国02", test.ordinaryDelay, "ok"},
+			}
+			candidate := pickCandidate(results, 100)
+			if got := switchDecision(curNode, candidate, results, 100); got != test.want {
+				t.Errorf("候选 %q 的切换判断 = %q，期望 %q", candidate, got, test.want)
+			}
+		})
+	}
+}

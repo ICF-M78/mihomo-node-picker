@@ -1,0 +1,300 @@
+package main
+
+import (
+	"math"
+	"testing"
+	"time"
+)
+
+// stabilityFixture 只构造算法单元测试输入，不代表真实 Mihomo 测速或回放记录。
+func stabilityFixture(delays map[string]int, historyCount int) StabilityInput {
+	startedAt := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	round := StabilityRound{
+		StartedAt: startedAt, BatchOK: true,
+		Context: StabilityContext{Controller: "http://localhost:9097", Group: "test", TestURL: "https://example.com", TimeoutMS: 5000},
+		Nodes:   []string{}, Results: map[string]StabilityMeasurement{},
+	}
+	for name, delay := range delays {
+		round.Nodes = append(round.Nodes, name)
+		round.Results[name] = StabilityMeasurement{Status: "ok", DelayMS: delay}
+	}
+	input := StabilityInput{Round: round, CurNode: "cur", Mode: "observe"}
+	for index := 1; index <= historyCount; index++ {
+		previous := round
+		previous.StartedAt = startedAt.Add(-time.Duration(index) * 3 * time.Minute)
+		input.History = append(input.History, previous)
+	}
+	return input
+}
+
+func newTestStabilityPicker(t *testing.T) *StabilityPicker {
+	t.Helper()
+	picker, err := NewStabilityPicker(DefaultStabilityConfig(), 3*time.Minute, StabilityState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return picker
+}
+
+func evaluateStability(t *testing.T, picker *StabilityPicker, input StabilityInput) StabilityEvaluation {
+	t.Helper()
+	result, err := picker.Evaluate(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestStabilityConfigValidation(t *testing.T) {
+	for _, change := range []func(*StabilityConfig){
+		func(c *StabilityConfig) { c.LowLatencyMS = c.AcceptableMS },
+		func(c *StabilityConfig) { c.MinSamples = c.HistoryRounds + 1 },
+		func(c *StabilityConfig) { c.ConsecutiveRounds = 0 },
+		func(c *StabilityConfig) { c.ReliableRate = math.NaN() },
+		func(c *StabilityConfig) { c.RoundWeight = math.Inf(1) },
+		func(c *StabilityConfig) { c.HistoryWeight = .8 },
+		func(c *StabilityConfig) { c.MinImprovementRate = -1 },
+		func(c *StabilityConfig) { c.MinScoreGap = math.Inf(1) },
+	} {
+		options := DefaultStabilityConfig()
+		change(&options)
+		if options.Validate() == nil {
+			t.Errorf("未拒绝无效参数: %+v", options)
+		}
+	}
+}
+
+func TestStabilityScoreBoundaries(t *testing.T) {
+	picker := newTestStabilityPicker(t)
+	for delay, want := range map[int]float64{50: 90, 100: 80, 130: 40, 160: 0, 161: 0} {
+		if got := picker.roundScore(delay); got != want {
+			t.Errorf("%d ms 分数 %v，期望 %v", delay, got, want)
+		}
+	}
+	input := stabilityFixture(map[string]int{"cur": 160}, 5)
+	result := evaluateStability(t, picker, input)
+	score := result.Scores[0]
+	if !score.Acceptable || !score.Reliable || *score.CombinedScore != 60 || result.Decision.NormalCandidate != "cur" {
+		t.Fatalf("160 ms 应可接受且可进入正常池: %+v", result)
+	}
+}
+
+func TestStabilityHistoryWindow(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 80}, 25)
+	// 最近5轮中：1轮整轮异常不占窗口，1轮清单中无节点不计样本，1轮 missing 计失败。
+	input.History[0].BatchOK = false
+	input.History[1].Nodes = nil
+	input.History[2].Results = nil
+	// 本轮、未来、异上下文均不得进入历史。
+	current := input.Round
+	future := input.Round
+	future.StartedAt = future.StartedAt.Add(time.Minute)
+	other := input.History[0]
+	other.BatchOK = true
+	other.Context.Group = "other"
+	input.History = append(input.History, current, future, other)
+	result := evaluateStability(t, newTestStabilityPicker(t), input)
+	score := result.Scores[0]
+	if score.Samples != 19 || score.AcceptableSamples != 18 || *score.P50MS != 80 || *score.P90MS != 80 {
+		t.Fatalf("窗口应含20个批量响应，节点19个样本、18次可接受: %+v", score)
+	}
+	input = stabilityFixture(map[string]int{"cur": 80}, 5)
+	input.History[0].Results = nil
+	score = evaluateStability(t, newTestStabilityPicker(t), input).Scores[0]
+	if !score.Reliable || *score.HistoryScore != 80 {
+		t.Fatalf("5次中4次可接受应可靠: %+v", score)
+	}
+	input = stabilityFixture(map[string]int{"cur": 80}, 4)
+	if evaluateStability(t, newTestStabilityPicker(t), input).Scores[0].Reliable {
+		t.Fatal("4个样本不应可靠")
+	}
+	input = stabilityFixture(map[string]int{"cur": 80}, 0)
+	score = evaluateStability(t, newTestStabilityPicker(t), input).Scores[0]
+	if score.HistoryScore != nil || score.CombinedScore != nil || score.P90MS != nil {
+		t.Fatalf("无历史应为空值: %+v", score)
+	}
+}
+
+func TestStabilityDecisionBranches(t *testing.T) {
+	for _, test := range []struct {
+		name                   string
+		cur                    string
+		delays                 map[string]int
+		history                int
+		action, reason, target string
+	}{
+		{"小幅领先", "cur", map[string]int{"cur": 48, "other": 46}, 5, "hold", "分差不足或当前历史样本不足", ""},
+		{"严重变慢", "cur", map[string]int{"cur": 427, "other": 74}, 5, "suggest", "当前节点严重变慢", "other"},
+		{"严重边界", "cur", map[string]int{"cur": 320, "other": 160}, 5, "suggest", "当前节点严重变慢", "other"},
+		{"百分之30边界", "cur", map[string]int{"cur": 200, "other": 140}, 0, "wait", "超上限且明显改善", "other"},
+		{"30毫秒但比例不足", "cur", map[string]int{"cur": 200, "other": 170}, 0, "hold", "改善不足", ""},
+		{"全组慢仍有改善", "cur", map[string]int{"cur": 400, "other": 250}, 0, "wait", "超上限且明显改善", "other"},
+		{"降倍仍需连续", "cur 3x流量", map[string]int{"cur 3x流量": 50, "other": 120}, 5, "wait", "优先无三倍标记节点", "other"},
+		{"样本不足不降倍", "cur 3x流量", map[string]int{"cur 3x流量": 50, "other": 120}, 4, "hold", "无正常候选", ""},
+		{"失败恢复无历史", "cur", map[string]int{"cur": 0, "other": 90}, 0, "suggest", "当前节点失败或已移除", "other"},
+		{"当前已移除", "cur", map[string]int{"other": 90}, 0, "suggest", "当前节点失败或已移除", "other"},
+		{"全组失败", "cur", map[string]int{"cur": 0, "other": -1}, 5, "hold", "全组无有效结果", ""},
+		{"综合分明显领先", "cur", map[string]int{"cur": 130, "other": 80}, 5, "wait", "综合分明显领先", "other"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := stabilityFixture(test.delays, test.history)
+			input.CurNode = test.cur
+			decision := evaluateStability(t, newTestStabilityPicker(t), input).Decision
+			if decision.Action != test.action || decision.Reason != test.reason || decision.Target != test.target {
+				t.Fatalf("判断不符合预期: %+v", decision)
+			}
+		})
+	}
+}
+
+func TestStabilityConsecutiveAndRecovery(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 200, "other": 140}, 0)
+	picker := newTestStabilityPicker(t)
+	first := evaluateStability(t, picker, input)
+	if first.Decision.Count != 1 || first.Decision.Action != "wait" {
+		t.Fatal(first.Decision)
+	}
+	if _, err := picker.Evaluate(input); err == nil {
+		t.Fatal("同轮不得重复累计")
+	}
+	// 持久状态恢复后，相邻一轮可以接续。
+	restored, err := NewStabilityPicker(DefaultStabilityConfig(), 3*time.Minute, first.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	second := evaluateStability(t, restored, input)
+	if second.Decision.Action != "suggest" || second.Decision.Count != 2 || second.State.ConfirmedNode != "cur" {
+		t.Fatalf("观察模式建议切换不推进已确认节点: %+v", second)
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	if third := evaluateStability(t, restored, input); third.Decision.Count != 3 {
+		t.Fatal("观察模式必须保留实际连续次数")
+	}
+	restored.ConfirmNode("other")
+	if restored.State().Count != 0 || restored.State().ConfirmedNode != "other" {
+		t.Fatal("确认节点后应清零并更新基准")
+	}
+}
+
+func TestStabilityConsecutiveReset(t *testing.T) {
+	for _, change := range []struct {
+		name  string
+		apply func(*StabilityInput, *StabilityPicker)
+	}{
+		{"时间中断", func(i *StabilityInput, _ *StabilityPicker) {
+			i.Round.StartedAt = i.Round.StartedAt.Add(2 * time.Minute)
+		}},
+		{"清单变化", func(i *StabilityInput, _ *StabilityPicker) { i.Round.Nodes = append(i.Round.Nodes, "new") }},
+		{"模式变化", func(i *StabilityInput, _ *StabilityPicker) { i.Mode = "replay" }},
+		{"测速上下文变化", func(i *StabilityInput, _ *StabilityPicker) { i.Round.Context.TimeoutMS++ }},
+		{"未完成轮次", func(_ *StabilityInput, p *StabilityPicker) { p.Invalidate("cur") }},
+		{"未知节点", func(_ *StabilityInput, p *StabilityPicker) { p.ConfirmNode("") }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			input := stabilityFixture(map[string]int{"cur": 200, "other": 140}, 0)
+			picker := newTestStabilityPicker(t)
+			evaluateStability(t, picker, input)
+			input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+			change.apply(&input, picker)
+			if got := evaluateStability(t, picker, input).Decision; got.Count != 1 || got.Action != "wait" {
+				t.Fatalf("应重新累计: %+v", got)
+			}
+		})
+	}
+	input := stabilityFixture(map[string]int{"cur": 200, "other": 140}, 0)
+	picker := newTestStabilityPicker(t)
+	evaluateStability(t, picker, input)
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	input.Round.BatchOK = false
+	failed := evaluateStability(t, picker, input)
+	if len(failed.Scores) != 0 || failed.State.Completed || failed.State.Count != 0 {
+		t.Fatalf("整轮异常不得产生失败样本且应断开连续: %+v", failed)
+	}
+}
+
+func TestStabilityCandidateSorting(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 0, "ordinary": 120, "fast 3x流量": 40}, 5)
+	result := evaluateStability(t, newTestStabilityPicker(t), input)
+	if result.Decision.NormalCandidate != "ordinary" || result.Decision.Target != "ordinary" || result.Decision.RecoveryPool != "历史可靠且可接受" {
+		t.Fatalf("可靠可接受的无三倍标记节点应优先: %+v", result.Decision)
+	}
+	// 故障兜底第二池优先样本充足，再比历史分，不按倍率或速度抢占。
+	input = stabilityFixture(map[string]int{"cur": 0, "new": 30, "old 3x流量": 130}, 5)
+	for index := range input.History {
+		input.History[index].Nodes = []string{"old 3x流量"}
+		input.History[index].Results = map[string]StabilityMeasurement{}
+		if index < 3 {
+			input.History[index].Results["old 3x流量"] = StabilityMeasurement{Status: "ok", DelayMS: 130}
+		}
+	}
+	result = evaluateStability(t, newTestStabilityPicker(t), input)
+	if result.Decision.NormalCandidate != "" || result.Decision.Target != "old 3x流量" || result.Decision.RecoveryPool != "可接受但历史不足或不可靠" {
+		t.Fatalf("第二恢复池应选择有足够样本的节点: %+v", result.Decision)
+	}
+	input = stabilityFixture(map[string]int{"cur": 0, "B": 200, "A": 200}, 0)
+	result = evaluateStability(t, newTestStabilityPicker(t), input)
+	if result.Decision.Target != "A" || result.Decision.RecoveryPool != "仅本轮有效" {
+		t.Fatalf("全组慢时同延迟按名称排序: %+v", result.Decision)
+	}
+	input = stabilityFixture(map[string]int{"cur": 0, "A": 80, "B": 80}, 5)
+	for index := range input.History {
+		input.History[index].Results = map[string]StabilityMeasurement{
+			"A": {Status: "ok", DelayMS: 150}, "B": {Status: "ok", DelayMS: 80},
+		}
+	}
+	result = evaluateStability(t, newTestStabilityPicker(t), input)
+	if result.Decision.NormalCandidate != "B" {
+		t.Fatalf("综合分相同时应先比较 P90: %+v", result.Decision)
+	}
+}
+
+func TestStabilityExactScoreGap(t *testing.T) {
+	options := DefaultStabilityConfig()
+	options.HistoryWeight, options.RoundWeight = .5, .5
+	picker, err := NewStabilityPicker(options, 3*time.Minute, StabilityState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 130ms 本轮40分、115ms 本轮60分；历史均100分，综合分正好差10分。
+	input := stabilityFixture(map[string]int{"cur": 130, "other": 115}, 5)
+	result := evaluateStability(t, picker, input)
+	if result.Decision.Action != "wait" || result.Decision.Reason != "综合分明显领先" {
+		t.Fatalf("正好10分差应累计: %+v", result.Decision)
+	}
+}
+
+func TestStabilityAlternatingAndExternalChanges(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 300, "other": 250, "A": 100, "B": 120}, 0)
+	picker := newTestStabilityPicker(t)
+	evaluateStability(t, picker, input)
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	input.Round.Results["A"] = StabilityMeasurement{Status: "ok", DelayMS: 140}
+	result := evaluateStability(t, picker, input)
+	if result.Decision.Target != "B" || result.Decision.Count != 1 {
+		t.Fatalf("候选变化应重新累计: %+v", result.Decision)
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	input.CurNode = "other"
+	result = evaluateStability(t, picker, input)
+	if result.Decision.Count != 1 || result.State.Key.CurNode != "other" {
+		t.Fatalf("外部切换后本轮继续判断但重新累计: %+v", result)
+	}
+}
+
+func TestStabilityFailedHistoryAndQuantiles(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 80}, 5)
+	for index := range input.History {
+		input.History[index].Results = nil
+	}
+	score := evaluateStability(t, newTestStabilityPicker(t), input).Scores[0]
+	if score.Samples != 5 || score.HistoryScore == nil || *score.HistoryScore != 0 || score.P50MS != nil || score.P90MS != nil {
+		t.Fatalf("全失败历史应保留分母和0分，但没有分位数: %+v", score)
+	}
+	if got := stabilityQuantile([]int{10, 20, 30, 40, 50}, .5); *got != 30 {
+		t.Fatalf("最近秩中位数 = %d", *got)
+	}
+	if got := stabilityQuantile([]int{10, 20, 30, 40, 50}, .9); *got != 50 {
+		t.Fatalf("最近秩P90 = %d", *got)
+	}
+}
