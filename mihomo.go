@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type mihomoClient struct {
@@ -54,7 +55,7 @@ func (client mihomoClient) request(ctx context.Context, method, path string, bod
 	return nil
 }
 
-func (client mihomoClient) measure(ctx context.Context, options config, round *roundResult) error {
+func (client mihomoClient) measure(ctx context.Context, options Config, round *roundResult) error {
 	var version struct {
 		Version string `json:"version"`
 	}
@@ -65,7 +66,7 @@ func (client mihomoClient) measure(ctx context.Context, options config, round *r
 		return fmt.Errorf("Mihomo 版本响应缺少 version")
 	}
 
-	groupPath := url.PathEscape(options.group)
+	groupPath := url.PathEscape(options.Mihomo.Group)
 	var group struct {
 		Now string   `json:"now"`
 		All []string `json:"all"`
@@ -73,14 +74,16 @@ func (client mihomoClient) measure(ctx context.Context, options config, round *r
 	if err := client.get(ctx, "/proxies/"+groupPath, &group); err != nil {
 		return err
 	}
+	round.CurNodeObservedAt = time.Now().UTC()
 	round.CurNode = group.Now
+	round.Nodes = normalizedStabilityNodes(group.All)
 	if group.Now == "" || group.All == nil {
 		return fmt.Errorf("策略组响应缺少 now 或 all")
 	}
 
 	query := url.Values{
-		"url":     {options.testURL},
-		"timeout": {strconv.Itoa(options.timeout)},
+		"url":     {options.Mihomo.TestURL},
+		"timeout": {strconv.Itoa(options.Mihomo.TimeoutMS)},
 	}
 	var delays map[string]int
 	if err := client.get(ctx, "/group/"+groupPath+"/delay?"+query.Encode(), &delays); err != nil {
@@ -110,38 +113,27 @@ func (client mihomoClient) measure(ctx context.Context, options config, round *r
 	return nil
 }
 
-// switchNode 检查测速期间是否有人切换节点，提交候选并回读确认。
-func (client mihomoClient) switchNode(ctx context.Context, group, curNode, candidate string) (string, error) {
-	path := "/proxies/" + url.PathEscape(group)
+// currentNode 读取已选节点，空 now 视为结构异常。
+func (client mihomoClient) currentNode(ctx context.Context, group string) (string, error) {
 	var state struct {
 		Now string `json:"now"`
 	}
-	if err := client.get(ctx, path, &state); err != nil {
-		return "failed", err
+	if err := client.get(ctx, "/proxies/"+url.PathEscape(group), &state); err != nil {
+		return "", err
 	}
 	if state.Now == "" {
-		return "failed", fmt.Errorf("策略组响应缺少 now")
+		return "", fmt.Errorf("策略组响应缺少 now")
 	}
-	if state.Now != curNode {
-		return "current_changed", fmt.Errorf("测速期间当前节点已变为 %s", state.Now)
-	}
+	return state.Now, nil
+}
 
-	body, err := json.Marshal(map[string]string{"name": candidate})
+// selectNode 只提交目标；前后回读和落盘由轮次流程协调。
+func (client mihomoClient) selectNode(ctx context.Context, group, target string) error {
+	body, err := json.Marshal(map[string]string{"name": target})
 	if err != nil {
-		return "failed", err
+		return err
 	}
-	if err := client.request(ctx, http.MethodPut, path, body, http.StatusNoContent, nil); err != nil {
-		return "unconfirmed", err
-	}
-
-	state.Now = ""
-	if err := client.get(ctx, path, &state); err != nil {
-		return "unconfirmed", err
-	}
-	if state.Now != candidate {
-		return "unconfirmed", fmt.Errorf("回读节点为 %q，预期为 %q", state.Now, candidate)
-	}
-	return "switched", nil
+	return client.request(ctx, http.MethodPut, "/proxies/"+url.PathEscape(group), body, http.StatusNoContent, nil)
 }
 
 func validateURL(value string, isController bool) bool {

@@ -277,8 +277,8 @@ func TestStabilityAlternatingAndExternalChanges(t *testing.T) {
 	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
 	input.CurNode = "other"
 	result = evaluateStability(t, picker, input)
-	if result.Decision.Count != 1 || result.State.Key.CurNode != "other" {
-		t.Fatalf("外部切换后本轮继续判断但重新累计: %+v", result)
+	if result.Decision.Count != 0 || result.Decision.Reason != "外部切换暂停中" || len(result.Scores) != 4 {
+		t.Fatalf("外部切换后应继续评分，但暂停自动切换: %+v", result)
 	}
 }
 
@@ -296,5 +296,96 @@ func TestStabilityFailedHistoryAndQuantiles(t *testing.T) {
 	}
 	if got := stabilityQuantile([]int{10, 20, 30, 40, 50}, .9); *got != 50 {
 		t.Fatalf("最近秩P90 = %d", *got)
+	}
+}
+
+func TestStabilityCooldownBoundariesAndRestart(t *testing.T) {
+	for _, delays := range []map[string]int{
+		{"cur": 0, "other": 90},   // 故障恢复也受限制。
+		{"cur": 427, "other": 74}, // 严重变慢也受限制。
+	} {
+		input := stabilityFixture(delays, 5)
+		eventAt := input.Round.StartedAt.Add(-8 * time.Minute)
+		picker := newTestStabilityPicker(t)
+		picker.ConfirmAutoSwitch("cur", eventAt)
+		blocked := evaluateStability(t, picker, input)
+		until := eventAt.Add(9 * time.Minute)
+		if blocked.Decision.Action != "hold" || blocked.Decision.Reason != "自动切换冷却中" ||
+			!blocked.Decision.BlockedUntil.Equal(until) || blocked.State.Count != 0 || len(blocked.Scores) != 2 {
+			t.Fatalf("冷却中应保留评分、清空计数并保持: %+v", blocked)
+		}
+		// 重启及上轮中断都不能清除剩余冷却。
+		state := blocked.State
+		state.Completed = false
+		restored, err := NewStabilityPicker(DefaultStabilityConfig(), 3*time.Minute, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.Round.StartedAt = until.Add(-time.Nanosecond)
+		stillBlocked := evaluateStability(t, restored, input)
+		if stillBlocked.Decision.Action != "hold" || !stillBlocked.Decision.BlockedUntil.Equal(until) {
+			t.Fatal("到期前1纳秒仍应保持")
+		}
+		input.Round.StartedAt = until
+		if result := evaluateStability(t, restored, input); result.Decision.Action != "suggest" || !result.Decision.BlockedUntil.IsZero() {
+			t.Fatalf("正好到期应恢复建议切换: %+v", result.Decision)
+		}
+	}
+}
+
+func TestStabilityExternalPauseRepeatedReadsAndExpiry(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 200, "other": 140}, 0)
+	picker := newTestStabilityPicker(t)
+	first := evaluateStability(t, picker, input)
+	if !first.State.LastExternalSwitchAt.IsZero() {
+		t.Fatal("首次启动不能视为外部切换")
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	input.CurNode = "other"
+	input.Round.Results["other"] = StabilityMeasurement{Status: "failed"}
+	changed := evaluateStability(t, picker, input)
+	eventAt := input.Round.StartedAt
+	until := eventAt.Add(9 * time.Minute)
+	if changed.Decision.Reason != "外部切换暂停中" || !changed.State.LastExternalSwitchAt.Equal(eventAt) {
+		t.Fatalf("外部切换应启动暂停: %+v", changed)
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+	same := evaluateStability(t, picker, input)
+	if !same.Decision.BlockedUntil.Equal(until) || !same.State.LastExternalSwitchAt.Equal(eventAt) {
+		t.Fatal("重复读到同一节点不能延长暂停")
+	}
+	input.Round.StartedAt = until
+	if result := evaluateStability(t, picker, input); result.Decision.Action != "suggest" {
+		t.Fatalf("暂停到期应恢复故障判断: %+v", result.Decision)
+	}
+	input.Round.StartedAt = input.Round.StartedAt.Add(time.Minute)
+	input.CurNode = "cur"
+	changedAgain := evaluateStability(t, picker, input)
+	if changedAgain.Decision.Reason != "外部切换暂停中" || !changedAgain.Decision.BlockedUntil.Equal(input.Round.StartedAt.Add(9*time.Minute)) {
+		t.Fatal("再次切换应重新计时")
+	}
+}
+
+func TestStabilityTimeBlocksChooseLaterAndCanDisable(t *testing.T) {
+	input := stabilityFixture(map[string]int{"cur": 0, "other": 90}, 0)
+	options := DefaultStabilityConfig()
+	options.SwitchCooldown = 12 * time.Minute
+	state := StabilityState{ConfirmedNode: "cur", LastAutoSwitchAt: input.Round.StartedAt.Add(-time.Minute),
+		LastExternalSwitchAt: input.Round.StartedAt.Add(-2 * time.Minute)}
+	picker, err := NewStabilityPicker(options, 3*time.Minute, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := evaluateStability(t, picker, input)
+	if result.Decision.Reason != "自动切换冷却中" || !result.Decision.BlockedUntil.Equal(state.LastAutoSwitchAt.Add(12*time.Minute)) {
+		t.Fatal("必须选择较晚的截止时间")
+	}
+	options.SwitchCooldown, options.ExternalSwitchPause = 0, 0
+	picker, err = NewStabilityPicker(options, 3*time.Minute, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := evaluateStability(t, picker, input); result.Decision.Action != "suggest" {
+		t.Fatalf("0应关闭限制: %+v", result.Decision)
 	}
 }

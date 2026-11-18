@@ -11,29 +11,35 @@ import (
 	"time"
 )
 
-// StabilityConfig 是稳定性算法的试验参数；不代表已批准用于真实切换。
+// StabilityConfig 是稳定性算法参数，默认值来自伪代码，支持运行时配置。
 type StabilityConfig struct {
-	LowLatencyMS       int
-	AcceptableMS       int
-	HistoryRounds      int
-	MinSamples         int
-	ReliableRate       float64
-	HistoryWeight      float64
-	RoundWeight        float64
-	MinScoreGap        float64
-	ConsecutiveRounds  int
-	MinImprovementMS   int
-	MinImprovementRate float64
-	SevereImprovement  float64
+	LowLatencyMS          int           `yaml:"low_latency_ms"`
+	AcceptableMS          int           `yaml:"acceptable_ms"`
+	HistoryRounds         int           `yaml:"history_rounds"`
+	MinSamples            int           `yaml:"min_samples"`
+	ReliableRate          float64       `yaml:"reliable_rate"`
+	HistoryWeight         float64       `yaml:"history_weight"`
+	RoundWeight           float64       `yaml:"-"`
+	MinScoreGap           float64       `yaml:"min_score_gap"`
+	ConsecutiveRounds     int           `yaml:"consecutive_rounds"`
+	MinImprovementMS      int           `yaml:"min_improvement_ms"`
+	MinImprovementRate    float64       `yaml:"min_improvement_rate"`
+	SevereImprovement     float64       `yaml:"severe_improvement_rate"`
+	SevereMinDelayMS      int           `yaml:"severe_min_delay_ms"`
+	SevereUpperMultiplier float64       `yaml:"severe_upper_multiplier"`
+	MaxRoundGapFactor     float64       `yaml:"max_round_gap_factor"`
+	SwitchCooldown        time.Duration `yaml:"switch_cooldown"`
+	ExternalSwitchPause   time.Duration `yaml:"external_switch_pause"`
 }
 
-// DefaultStabilityConfig 返回伪代码中的 60/40 试验参数，不设置冷却或暂停时间。
+// DefaultStabilityConfig 返回 60/40 默认参数，并按最新要求设置两种9分钟切换限制。
 func DefaultStabilityConfig() StabilityConfig {
 	return StabilityConfig{
 		LowLatencyMS: 100, AcceptableMS: 160, HistoryRounds: 20, MinSamples: 5,
 		ReliableRate: .8, HistoryWeight: .6, RoundWeight: .4, MinScoreGap: 10,
 		ConsecutiveRounds: 2, MinImprovementMS: 30, MinImprovementRate: .3,
-		SevereImprovement: .5,
+		SevereImprovement: .5, SevereMinDelayMS: 300, SevereUpperMultiplier: 2, MaxRoundGapFactor: 1.5,
+		SwitchCooldown: 9 * time.Minute, ExternalSwitchPause: 9 * time.Minute,
 	}
 }
 
@@ -41,8 +47,11 @@ func DefaultStabilityConfig() StabilityConfig {
 func (options StabilityConfig) Validate() error {
 	if options.LowLatencyMS <= 0 || options.AcceptableMS <= options.LowLatencyMS ||
 		options.HistoryRounds < 1 || options.MinSamples < 1 || options.MinSamples > options.HistoryRounds ||
-		options.ConsecutiveRounds < 1 || options.MinImprovementMS < 0 {
+		options.ConsecutiveRounds < 1 || options.MinImprovementMS < 0 || options.SevereMinDelayMS < 1 {
 		return fmt.Errorf("稳定性参数中的延迟、窗口、样本或连续轮数无效")
+	}
+	if options.SwitchCooldown < 0 || options.ExternalSwitchPause < 0 {
+		return fmt.Errorf("自动切换冷却与外部切换暂停时间不能为负数")
 	}
 	for _, ratio := range []float64{options.ReliableRate, options.HistoryWeight, options.RoundWeight,
 		options.MinImprovementRate, options.SevereImprovement} {
@@ -53,6 +62,10 @@ func (options StabilityConfig) Validate() error {
 	if math.Abs(options.HistoryWeight+options.RoundWeight-1) > 1e-12 ||
 		math.IsNaN(options.MinScoreGap) || math.IsInf(options.MinScoreGap, 0) || options.MinScoreGap < 0 {
 		return fmt.Errorf("评分权重之和必须为 1，最小分差必须为有限非负数")
+	}
+	if math.IsNaN(options.SevereUpperMultiplier) || math.IsInf(options.SevereUpperMultiplier, 0) || options.SevereUpperMultiplier < 1 ||
+		math.IsNaN(options.MaxRoundGapFactor) || math.IsInf(options.MaxRoundGapFactor, 0) || options.MaxRoundGapFactor < 1 {
+		return fmt.Errorf("严重变慢倍率和轮次间隔倍率必须为至少 1 的有限数")
 	}
 	return nil
 }
@@ -86,12 +99,13 @@ type StabilityRound struct {
 }
 
 // StabilityInput 的 History 可无序，必须来自原始轮次；Evaluate 会排除本轮和异上下文记录。
-// Mode 参与状态指纹，建议使用 observe 或 replay，算法本身不会发送请求。
+// Mode 参与状态指纹，使用 live、observe 或 replay，算法本身不会发送请求。
 type StabilityInput struct {
-	Round   StabilityRound
-	CurNode string
-	History []StabilityRound
-	Mode    string
+	Round             StabilityRound
+	CurNode           string
+	History           []StabilityRound
+	Mode              string
+	CurNodeObservedAt time.Time // 实际读取now的时间；离线输入省略时按轮次开始时间。
 }
 
 // StabilityScore 的空指针表示没有可计算的值，不能作为零分或零延迟解释。
@@ -122,13 +136,15 @@ type StabilityKey struct {
 // StabilityState 可由调用方序列化持久化；恢复时必须同时恢复完整字段。
 // Completed 表示上轮流程完成。调用方在落盘失败、轮次中断或执行结果未知时调用 Invalidate。
 type StabilityState struct {
-	Fingerprint   string
-	ConfirmedNode string
-	LastStartedAt time.Time
-	LastNodes     []string
-	Completed     bool
-	Key           StabilityKey
-	Count         int
+	Fingerprint          string
+	ConfirmedNode        string
+	LastStartedAt        time.Time
+	LastNodes            []string
+	Completed            bool
+	Key                  StabilityKey
+	Count                int
+	LastAutoSwitchAt     time.Time // 已回读到自动切换目标的时间，用于重启后恢复冷却。
+	LastExternalSwitchAt time.Time // 检测到外部切换的时间，同一节点不会重复延长暂停。
 }
 
 // StabilityDecision 分别保留正常候选与最终目标；保持时 Target 为空。
@@ -140,6 +156,7 @@ type StabilityDecision struct {
 	Target          string
 	RecoveryPool    string
 	Count           int
+	BlockedUntil    time.Time // 非零表示自动切换受到时间限制，评分仍照常计算。
 }
 
 type StabilityEvaluation struct {
@@ -183,14 +200,52 @@ func (picker *StabilityPicker) Invalidate(confirmedNode string) {
 	picker.state.Completed = false
 }
 
-// ConfirmNode 用真实回读结果或回放的模拟成功节点重建基准并清零计数。
-// 观察模式不得调用本方法模拟切换；调用方仍需自行保存提交结果和错误事实。
+// ConfirmNode 重建已确认节点基准并清零计数，空名称表示当前状态未知。
+// 自动切换到目标应使用 ConfirmAutoSwitch，检测到外部切换应使用 ObserveExternalSwitch。
 func (picker *StabilityPicker) ConfirmNode(name string) {
 	picker.clearConsecutive()
 	picker.state.ConfirmedNode = name
 	if name == "" {
 		picker.state.Completed = false
 	}
+}
+
+// ConfirmAutoSwitch 记录回读已到达自动切换目标的事实并启动冷却。
+// 即使 PUT 返回错误，也保留错误结果，同时按已确认到达的目标限制后续自动切换。
+func (picker *StabilityPicker) ConfirmAutoSwitch(name string, at time.Time) {
+	picker.ConfirmNode(name)
+	if name != "" {
+		picker.state.LastAutoSwitchAt = at
+	}
+}
+
+// ObserveExternalSwitch 记录检测到的节点变化，暂停后续自动切换并清空连续次数。
+func (picker *StabilityPicker) ObserveExternalSwitch(name string, at time.Time) {
+	picker.ConfirmNode(name)
+	if name != "" {
+		picker.state.LastExternalSwitchAt = at
+	}
+}
+
+// switchBlock 选择两个截止时间中较晚的一项；正好到期即可重新判断，0表示关闭对应限制。
+func (picker *StabilityPicker) switchBlock(at time.Time) (string, time.Time) {
+	var until time.Time
+	reason := ""
+	if !picker.state.LastAutoSwitchAt.IsZero() && picker.options.SwitchCooldown > 0 {
+		until = picker.state.LastAutoSwitchAt.Add(picker.options.SwitchCooldown)
+		reason = "自动切换冷却中"
+	}
+	if !picker.state.LastExternalSwitchAt.IsZero() && picker.options.ExternalSwitchPause > 0 {
+		externalUntil := picker.state.LastExternalSwitchAt.Add(picker.options.ExternalSwitchPause)
+		if externalUntil.After(until) {
+			until = externalUntil
+			reason = "外部切换暂停中"
+		}
+	}
+	if at.Before(until) {
+		return reason, until
+	}
+	return "", time.Time{}
 }
 
 // Evaluate 使用本轮之前的同测速上下文历史计算候选和判断，并推进连续状态。
@@ -207,11 +262,18 @@ func (picker *StabilityPicker) Evaluate(input StabilityInput) (StabilityEvaluati
 	if round.BatchOK && (input.CurNode == "" || round.Nodes == nil) {
 		return StabilityEvaluation{}, fmt.Errorf("有效批量响应必须提供当前节点和测试清单")
 	}
+	if picker.state.ConfirmedNode != "" && input.CurNode != "" && picker.state.ConfirmedNode != input.CurNode {
+		observedAt := input.CurNodeObservedAt
+		if observedAt.IsZero() {
+			observedAt = round.StartedAt
+		}
+		picker.ObserveExternalSwitch(input.CurNode, observedAt)
+	}
 	nodes := normalizedStabilityNodes(round.Nodes)
 	fingerprint := picker.fingerprint(input)
 	gap := round.StartedAt.Sub(picker.state.LastStartedAt)
 	if picker.state.Fingerprint != fingerprint || !slices.Equal(nodes, picker.state.LastNodes) ||
-		!picker.state.Completed || float64(gap)/float64(picker.interval) > 1.5 ||
+		!picker.state.Completed || float64(gap)/float64(picker.interval) > picker.options.MaxRoundGapFactor ||
 		picker.state.ConfirmedNode == "" || picker.state.ConfirmedNode != input.CurNode {
 		picker.clearConsecutive()
 	}
@@ -232,7 +294,14 @@ func (picker *StabilityPicker) Evaluate(input StabilityInput) (StabilityEvaluati
 		scores = append(scores, picker.score(name, round.Results[name], history))
 	}
 	normal := normalStabilityCandidate(scores)
-	decision := picker.decide(input.CurNode, scores, normal)
+	var decision StabilityDecision
+	if reason, until := picker.switchBlock(round.StartedAt); reason != "" {
+		// 时间限制覆盖故障恢复与严重变慢，期间不积累连续次数。
+		decision = picker.hold(reason)
+		decision.BlockedUntil = until
+	} else {
+		decision = picker.decide(input.CurNode, scores, normal)
+	}
 	if normal != nil {
 		decision.NormalCandidate = normal.Name
 	}
@@ -338,25 +407,27 @@ func (picker *StabilityPicker) roundScore(delay int) float64 {
 
 // normalStabilityCandidate 只接纳本轮可接受且历史可靠的节点，再优先无三倍标记类别。
 func normalStabilityCandidate(scores []StabilityScore) *StabilityScore {
-	return bestStabilityScore(scores, func(score StabilityScore) bool { return score.Acceptable && score.Reliable },
-		func(a, b StabilityScore) bool {
-			if a.HasThreeTimesMark != b.HasThreeTimesMark {
-				return !a.HasThreeTimesMark
-			}
-			if *a.CombinedScore != *b.CombinedScore {
-				return *a.CombinedScore > *b.CombinedScore
-			}
-			if a.P90MS != nil && b.P90MS == nil {
-				return true
-			}
-			if a.P90MS == nil && b.P90MS != nil {
-				return false
-			}
-			if a.P90MS != nil && *a.P90MS != *b.P90MS {
-				return *a.P90MS < *b.P90MS
-			}
-			return stabilityDelayLess(a, b)
-		})
+	return bestStabilityScore(scores, func(score StabilityScore) bool { return score.Acceptable && score.Reliable }, normalStabilityLess)
+}
+
+// normalStabilityLess 比较两个正常候选，供选点与日志排名共用，避免展示顺序与实际选择不一致。
+func normalStabilityLess(a, b StabilityScore) bool {
+	if a.HasThreeTimesMark != b.HasThreeTimesMark {
+		return !a.HasThreeTimesMark
+	}
+	if *a.CombinedScore != *b.CombinedScore {
+		return *a.CombinedScore > *b.CombinedScore
+	}
+	if a.P90MS != nil && b.P90MS == nil {
+		return true
+	}
+	if a.P90MS == nil && b.P90MS != nil {
+		return false
+	}
+	if a.P90MS != nil && *a.P90MS != *b.P90MS {
+		return *a.P90MS < *b.P90MS
+	}
+	return stabilityDelayLess(a, b)
 }
 
 func bestStabilityScore(scores []StabilityScore, eligible func(StabilityScore) bool, less func(StabilityScore, StabilityScore) bool) *StabilityScore {
@@ -489,7 +560,7 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 	}
 	options := picker.options
 	delay := float64(*cur.DelayMS)
-	severeLimit := math.Max(300, 2*float64(options.AcceptableMS))
+	severeLimit := math.Max(float64(options.SevereMinDelayMS), options.SevereUpperMultiplier*float64(options.AcceptableMS))
 	if delay >= severeLimit && normal != nil && float64(*normal.DelayMS) <= delay*(1-options.SevereImprovement) {
 		return picker.immediate(normal, "当前节点严重变慢", "")
 	}

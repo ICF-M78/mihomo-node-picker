@@ -1,0 +1,37 @@
+# 应用统一配置。时间间隔使用 Go duration，如 3m、10s。
+# 相对文件路径按本配置文件所在目录解析；支持 ~/ 表示用户主目录。
+mihomo:
+  controller: "http://127.0.0.1:9097"
+  group: "Proxies"
+  # 密钥独立保存，不将真实密钥写入本文件；留空时读取 MIHOMO_SECRET 环境变量。
+  secret_file: "mihomo.secret"
+  test_url: "https://www.gstatic.com/generate_204"
+  timeout_ms: 5000 # Mihomo 内核的单节点测速超时，单位毫秒。
+  request_timeout: 10s # 控制接口 HTTP 请求总超时，应大于测速超时。
+  readback_timeout: 5s # 切换后独立回读超时，原轮次取消后仍尝试确认状态。
+
+runtime:
+  interval: 1m # 启动立即测速，此后串行执行的计划间隔。
+  observe: false # true 只观察并记录；false 根据判断自动切换。
+
+database:
+  path: "~/local/mihomo-node-picker/history.db"
+  busy_timeout: 5s # SQLite 遇到写锁时的最长等待时间。
+
+stability:
+  low_latency_ms: 100 # 低延迟评分目标。
+  acceptable_ms: 160 # 可接受上限，正好等于上限仍可接受。
+  history_rounds: 20 # 本轮之前取得有效批量响应的历史窗口。
+  min_samples: 5 # 判断历史可靠所需最少测试次数，含失败。
+  reliable_rate: 0.8 # 历史可接受率门槛。
+  history_weight: 0.6 # 历史权重；本轮权重自动计算为 1 - history_weight。
+  min_score_gap: 10 # 正常切换所需最小综合分差。
+  consecutive_rounds: 2 # 相同当前节点、目标、原因连续满足的轮数。
+  min_improvement_ms: 30 # 超上限时同时要求的最小延迟改善。
+  min_improvement_rate: 0.3 # 超上限时同时要求的最小相对改善。
+  severe_min_delay_ms: 300 # 严重变慢门槛 = max(本值, 可接受上限 × severe_upper_multiplier)。
+  severe_upper_multiplier: 2
+  severe_improvement_rate: 0.5 # 严重变慢时，正常候选至少改善的比例。
+  max_round_gap_factor: 1.5 # 两轮开始间隔超过计划间隔的此倍数，清空连续计数。
+  switch_cooldown: 9m # 自动切换到目标并回读确认后，9分钟内禁止再次自动切换；0s关闭。
+  external_switch_pause: 9m # 检测到外部切换后暂停自动切换9分钟；再次发生变化重新计时，0s关闭。

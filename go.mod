@@ -2,7 +2,10 @@ module gitee.com/DongSongg/mihomo-node-picker
 
 go 1.24.9
 
-require modernc.org/sqlite v1.39.1
+require (
+	go.yaml.in/yaml/v3 v3.0.4
+	modernc.org/sqlite v1.39.1
+)
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect

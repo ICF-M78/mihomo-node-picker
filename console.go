@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 )
@@ -48,91 +47,164 @@ func waitForNextRound(ctx context.Context, output io.Writer, rounds <-chan time.
 	}
 }
 
-// printRound 将本轮结果以本地时间和中文状态显示在终端。
-func printRound(output io.Writer, round roundResult, threshold int) error {
+// printStartup 仅显示运行模式和采样间隔，详细参数以配置文件为准。
+func printStartup(output io.Writer, options Config) error {
+	mode := "自动切换"
+	if options.Runtime.Observe {
+		mode = "观察模式"
+	}
+	_, err := fmt.Fprintf(output, "节点优选 · %s · %s · 每 %s 测速 · Ctrl+C 停止\n", mode, options.Mihomo.Group, options.Runtime.Interval)
+	return err
+}
+
+// printRound 只显示当前、不同的候选、结果和仍生效的限制；完整评分保存在数据库。
+func printRound(output io.Writer, round roundResult, options StabilityConfig) error {
 	startedAt := round.StartedAt
 	if parsed, err := time.Parse(time.RFC3339Nano, startedAt); err == nil {
-		startedAt = parsed.Local().Format("2006-01-02 15:04:05")
+		startedAt = parsed.Local().Format("01-02 15:04:05")
 	}
-
+	label := fmt.Sprintf("#%d", round.ID)
+	if round.ID == 0 {
+		label = "本轮未入库"
+	}
 	var message strings.Builder
-	fmt.Fprintf(&message, "\n[%s] 第 %d 轮 · %s\n", startedAt, round.ID, round.Group)
-	if round.Status == "api_error" {
-		fmt.Fprintf(&message, "  测速异常  %s\n", round.Error)
-		fmt.Fprintln(&message, "  本轮判断  下一轮重试")
+	fmt.Fprintf(&message, "\n[%s] %s\n", startedAt, label)
+	if round.Status == "api_error" || round.Status == "interrupted" {
+		fmt.Fprintf(&message, "  异常  %s；保持当前节点，下轮重试\n", round.Error)
 	} else {
-		fmt.Fprintf(&message, "  当前节点  %s\n", describeNode(round.CurNode, round.measurements))
-		fmt.Fprintf(&message, "  候选节点  %s\n", describeNode(round.Candidate, round.measurements))
-		fmt.Fprintf(&message, "  达标门槛  低于 %d ms\n", threshold)
-		printQualifiedNodes(&message, round.measurements, threshold)
-
-		switch round.Decision {
-		case "already_selected":
-			fmt.Fprintln(&message, "  本轮判断  当前节点已是最优候选")
-		case "current_below_threshold":
-			fmt.Fprintln(&message, "  本轮判断  当前节点达标，继续保持")
-		case "switch_required", "prefer_lower_traffic":
-			switch round.SwitchResult {
-			case "switched":
-				reason := "当前节点未达标或测速失败"
-				if round.Decision == "prefer_lower_traffic" {
-					reason = "优先使用达标的非 3 倍流量节点"
-				}
-				fmt.Fprintf(&message, "  本轮判断  %s，已切换至 %s\n", reason, round.Candidate)
-			case "current_changed":
-				fmt.Fprintf(&message, "  本轮判断  %s，跳过切换\n", round.Error)
-			default:
-				fmt.Fprintf(&message, "  本轮判断  切换未确认，下轮重试（%s）\n", round.Error)
-			}
-		case "no_valid_delay":
-			fmt.Fprintln(&message, "  本轮判断  无有效测速结果，继续保持当前节点")
+		fmt.Fprintf(&message, "  当前  %s%s\n", describeNode(round.CurNode, round.measurements), describeScore(round.CurNode, round.Evaluation.Scores, options))
+		decision := round.Evaluation.Decision
+		// 故障恢复目标可能不同于正常候选，优先展示真正考虑切换的目标。
+		candidate := decision.Target
+		if candidate == "" {
+			candidate = decision.NormalCandidate
 		}
+		if candidate != "" && candidate != round.CurNode {
+			fmt.Fprintf(&message, "  候选  %s%s\n", describeNode(candidate, round.measurements), describeScore(candidate, round.Evaluation.Scores, options))
+		}
+		fmt.Fprintf(&message, "  结果  %s\n", describeRoundDecision(round, options))
 	}
+	if round.FlowError != "" {
+		fmt.Fprintf(&message, "  错误  %s\n", round.FlowError)
+	}
+	printSwitchTimers(&message, round.FinalState, options, round.FinishedAt)
 	_, err := io.WriteString(output, message.String())
 	return err
 }
 
-// printQualifiedNodes 按延迟升序列出所有达标节点，延迟相同时按节点名排序。
-func printQualifiedNodes(message *strings.Builder, measurements []measurement, threshold int) {
-	var qualifiedNodes []measurement
-	for _, result := range measurements {
-		if result.status == "ok" && result.delay < threshold {
-			qualifiedNodes = append(qualifiedNodes, result)
+// describeRoundDecision 将判断与实际执行合并，避免“保持/未提交/确认节点”重复刷屏。
+func describeRoundDecision(round roundResult, options StabilityConfig) string {
+	decision := round.Evaluation.Decision
+	reason := decision.Reason
+	if reason == "自动切换冷却中" || reason == "外部切换暂停中" {
+		reason = "" // 具体原因和剩余时间统一放在限制行。
+	}
+	result := ""
+	switch round.SwitchResult {
+	case "switched":
+		result = "已切换至 " + round.ConfirmedNode
+	case "observation_only":
+		result = "观察模式，未提交"
+	case "current_changed":
+		return "取消切换 · " + round.Error
+	case "precheck_failed", "unconfirmed", "cancelled":
+		result = "切换未确认 · " + round.Error
+		if round.ConfirmedNode != "" {
+			result += " · 实际节点 " + round.ConfirmedNode
+		} else {
+			result += " · 当前节点未知"
+		}
+		return result
+	case "pending", "preparing":
+		return "流程未完成，不能视为已切换"
+	default:
+		switch decision.Action {
+		case "wait":
+			result = fmt.Sprintf("等待连续轮数（%d/%d）", decision.Count, options.ConsecutiveRounds)
+		case "hold":
+			result = "保持"
+		default:
+			return "本轮流程未完成"
 		}
 	}
-	if len(qualifiedNodes) == 0 {
-		fmt.Fprintln(message, "  入围节点  无")
+	if reason != "" {
+		result += " · " + reason
+	}
+	return result
+}
+
+// printSwitchTimers 只展示恢复时间较晚的限制，使用执行后的状态包含本轮新启动的冷却。
+func printSwitchTimers(message *strings.Builder, state StabilityState, options StabilityConfig, at time.Time) {
+	if at.IsZero() {
 		return
 	}
-
-	sort.Slice(qualifiedNodes, func(i, j int) bool {
-		if qualifiedNodes[i].delay == qualifiedNodes[j].delay {
-			return qualifiedNodes[i].name < qualifiedNodes[j].name
+	var until time.Time
+	label := ""
+	for _, timer := range []struct {
+		label    string
+		event    time.Time
+		duration time.Duration
+	}{
+		{"自动冷却", state.LastAutoSwitchAt, options.SwitchCooldown},
+		{"外部暂停", state.LastExternalSwitchAt, options.ExternalSwitchPause},
+	} {
+		if !timer.event.IsZero() && timer.duration > 0 {
+			deadline := timer.event.Add(timer.duration)
+			if deadline.After(until) {
+				until, label = deadline, timer.label
+			}
 		}
-		return qualifiedNodes[i].delay < qualifiedNodes[j].delay
-	})
-	fmt.Fprintf(message, "  入围节点  %d 个\n", len(qualifiedNodes))
-	for _, result := range qualifiedNodes {
-		fmt.Fprintf(message, "    %s（%d ms）\n", result.name, result.delay)
+	}
+	if at.Before(until) {
+		remaining := max(time.Second, until.Sub(at).Round(time.Second))
+		fmt.Fprintf(message, "  限制  %s剩余 %s · 暂停切换至 %s\n", label, remaining, until.Local().Format("15:04:05"))
 	}
 }
 
-// describeNode 显示节点名称和本轮延迟，区分缺失和失败。
+func findDisplayScore(name string, scores []StabilityScore) *StabilityScore {
+	for index := range scores {
+		if scores[index].Name == name {
+			return &scores[index]
+		}
+	}
+	return nil
+}
+
+func describeScore(name string, scores []StabilityScore, options StabilityConfig) string {
+	score := findDisplayScore(name, scores)
+	if score == nil {
+		return ""
+	}
+	result := fmt.Sprintf(" · 综合 %s（历史 %s / 本轮 %s）", displayStabilityScore(score.CombinedScore), displayStabilityScore(score.HistoryScore), displayStabilityScore(score.RoundScore))
+	if !score.EnoughSamples {
+		result += fmt.Sprintf(" · 历史不足 %d/%d", score.Samples, options.MinSamples)
+	}
+	return result
+}
+
+// describeNode 显示节点名称与延迟，失败时保留实际状态。
 func describeNode(name string, measurements []measurement) string {
 	if name == "" {
 		return "无"
 	}
-	for _, measurement := range measurements {
-		if measurement.name != name {
+	for _, result := range measurements {
+		if result.name != name {
 			continue
 		}
-		switch measurement.status {
-		case "ok":
-			return fmt.Sprintf("%s（%d ms）", name, measurement.delay)
-		case "failed":
-			return name + "（测速失败）"
+		if result.status == "ok" && result.delay > 0 {
+			return fmt.Sprintf("%s（%d ms）", name, result.delay)
 		}
-		break
+		if result.status == "missing" {
+			return name + "（响应缺失）"
+		}
+		return name + "（测速失败）"
 	}
-	return name + "（无测速结果）"
+	return name + "（不在本轮清单）"
+}
+
+func displayStabilityScore(value *float64) string {
+	if value == nil {
+		return "无"
+	}
+	return fmt.Sprintf("%.2f", *value)
 }
