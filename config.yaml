@@ -33,5 +33,5 @@ stability:
   severe_upper_multiplier: 2
   severe_improvement_rate: 0.5 # 严重变慢时，正常候选至少改善的比例。
   max_round_gap_factor: 1.5 # 两轮开始间隔超过计划间隔的此倍数，清空连续计数。
-  switch_cooldown: 9m # 自动切换到目标并回读确认后，9分钟内禁止再次自动切换；0s关闭。
+  switch_cooldown: 3m # 自动切换到目标并回读确认后，3分钟内禁止再次自动切换；0s关闭。
   external_switch_pause: 9m # 检测到外部切换后暂停自动切换9分钟；再次发生变化重新计时，0s关闭。
