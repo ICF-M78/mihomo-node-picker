@@ -8,7 +8,8 @@ install_path="$install_dir/mihomo-node-picker"
 secret_file="$install_dir/mihomo.secret"
 config_file="$install_dir/config.yaml"
 
-sh ./scripts/build.sh
+# 提示音由部署脚本统一播放。
+SKIP_BUILD_SOUND=1 sh ./scripts/build.sh
 mkdir -p "$install_dir"
 install -m 755 ./mihomo-node-picker "$install_path"
 install -m 755 ./run.sh "$install_dir/run.sh"
@@ -24,3 +25,7 @@ if [ ! -e "$secret_file" ]; then
 fi
 
 printf '部署完成 %s\n配置文件 %s（已有文件保留）\n' "$install_path" "$config_file"
+
+if command -v afplay >/dev/null 2>&1; then
+    afplay /System/Library/Sounds/Glass.aiff || :
+fi
