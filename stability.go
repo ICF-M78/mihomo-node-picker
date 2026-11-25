@@ -13,6 +13,7 @@ import (
 
 // StabilityConfig 是稳定性算法参数，默认值来自伪代码，支持运行时配置。
 type StabilityConfig struct {
+	PreferLowMultiplier   bool          `yaml:"prefer_low_multiplier"` // true 优先无三倍标记节点；false 按评分公平竞争。
 	LowLatencyMS          int           `yaml:"low_latency_ms"`
 	AcceptableMS          int           `yaml:"acceptable_ms"`
 	HistoryRounds         int           `yaml:"history_rounds"`
@@ -35,7 +36,7 @@ type StabilityConfig struct {
 // DefaultStabilityConfig 返回 60/40 默认参数，并按最新要求设置两种9分钟切换限制。
 func DefaultStabilityConfig() StabilityConfig {
 	return StabilityConfig{
-		LowLatencyMS: 100, AcceptableMS: 160, HistoryRounds: 20, MinSamples: 5,
+		PreferLowMultiplier: true, LowLatencyMS: 100, AcceptableMS: 160, HistoryRounds: 20, MinSamples: 5,
 		ReliableRate: .8, HistoryWeight: .6, RoundWeight: .4, MinScoreGap: 10,
 		ConsecutiveRounds: 2, MinImprovementMS: 30, MinImprovementRate: .3,
 		SevereImprovement: .5, SevereMinDelayMS: 300, SevereUpperMultiplier: 2, MaxRoundGapFactor: 1.5,
@@ -168,9 +169,10 @@ type StabilityEvaluation struct {
 // StabilityPicker 封装纯评分和判断，不依赖 Mihomo、SQLite 或全局变量。
 // 每轮只调用一次 Evaluate；不支持并发调用，同一轮重复提交会返回错误。
 type StabilityPicker struct {
-	options  StabilityConfig
-	interval time.Duration
-	state    StabilityState
+	options         StabilityConfig
+	interval        time.Duration
+	state           StabilityState
+	hasObservedNode bool // 本次运行已读到节点；首次读取只建立基准，不推断停机期间的外部切换。
 }
 
 // NewStabilityPicker 使用参数及上次持久状态创建算法。interval 用于检测跨轮中断。
@@ -262,12 +264,15 @@ func (picker *StabilityPicker) Evaluate(input StabilityInput) (StabilityEvaluati
 	if round.BatchOK && (input.CurNode == "" || round.Nodes == nil) {
 		return StabilityEvaluation{}, fmt.Errorf("有效批量响应必须提供当前节点和测试清单")
 	}
-	if picker.state.ConfirmedNode != "" && input.CurNode != "" && picker.state.ConfirmedNode != input.CurNode {
+	if picker.hasObservedNode && picker.state.ConfirmedNode != "" && input.CurNode != "" && picker.state.ConfirmedNode != input.CurNode {
 		observedAt := input.CurNodeObservedAt
 		if observedAt.IsZero() {
 			observedAt = round.StartedAt
 		}
 		picker.ObserveExternalSwitch(input.CurNode, observedAt)
+	}
+	if input.CurNode != "" {
+		picker.hasObservedNode = true
 	}
 	nodes := normalizedStabilityNodes(round.Nodes)
 	fingerprint := picker.fingerprint(input)
@@ -293,7 +298,7 @@ func (picker *StabilityPicker) Evaluate(input StabilityInput) (StabilityEvaluati
 	for _, name := range nodes {
 		scores = append(scores, picker.score(name, round.Results[name], history))
 	}
-	normal := normalStabilityCandidate(scores)
+	normal := normalStabilityCandidate(scores, picker.options.PreferLowMultiplier)
 	var decision StabilityDecision
 	if reason, until := picker.switchBlock(round.StartedAt); reason != "" {
 		// 时间限制覆盖故障恢复与严重变慢，期间不积累连续次数。
@@ -405,14 +410,16 @@ func (picker *StabilityPicker) roundScore(delay int) float64 {
 	return 0
 }
 
-// normalStabilityCandidate 只接纳本轮可接受且历史可靠的节点，再优先无三倍标记类别。
-func normalStabilityCandidate(scores []StabilityScore) *StabilityScore {
-	return bestStabilityScore(scores, func(score StabilityScore) bool { return score.Acceptable && score.Reliable }, normalStabilityLess)
+// normalStabilityCandidate 只接纳本轮可接受且历史可靠的节点，按配置决定是否优先无三倍标记节点。
+func normalStabilityCandidate(scores []StabilityScore, preferLowMultiplier bool) *StabilityScore {
+	return bestStabilityScore(scores, func(score StabilityScore) bool { return score.Acceptable && score.Reliable }, func(a, b StabilityScore) bool {
+		return normalStabilityLess(a, b, preferLowMultiplier)
+	})
 }
 
 // normalStabilityLess 比较两个正常候选，供选点与日志排名共用，避免展示顺序与实际选择不一致。
-func normalStabilityLess(a, b StabilityScore) bool {
-	if a.HasThreeTimesMark != b.HasThreeTimesMark {
+func normalStabilityLess(a, b StabilityScore, preferLowMultiplier bool) bool {
+	if preferLowMultiplier && a.HasThreeTimesMark != b.HasThreeTimesMark {
 		return !a.HasThreeTimesMark
 	}
 	if *a.CombinedScore != *b.CombinedScore {
@@ -481,14 +488,14 @@ func stabilityImprovementCandidate(scores []StabilityScore, curNode string) *Sta
 		})
 }
 
-func stabilityRecoveryCandidate(scores []StabilityScore, curNode string) (*StabilityScore, string) {
+func stabilityRecoveryCandidate(scores []StabilityScore, curNode string, preferLowMultiplier bool) (*StabilityScore, string) {
 	others := make([]StabilityScore, 0, len(scores))
 	for _, score := range scores {
 		if score.Name != curNode && score.RoundValid {
 			others = append(others, score)
 		}
 	}
-	if normal := normalStabilityCandidate(others); normal != nil {
+	if normal := normalStabilityCandidate(others, preferLowMultiplier); normal != nil {
 		return normal, "历史可靠且可接受"
 	}
 	acceptable := bestStabilityScore(others, func(score StabilityScore) bool { return score.Acceptable },
@@ -552,7 +559,7 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 		return picker.hold("全组无有效结果")
 	}
 	if cur == nil || !cur.RoundValid {
-		target, pool := stabilityRecoveryCandidate(scores, curNode)
+		target, pool := stabilityRecoveryCandidate(scores, curNode, picker.options.PreferLowMultiplier)
 		if target == nil {
 			return picker.hold("无恢复候选")
 		}
@@ -584,7 +591,7 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 	if normal.Name == curNode {
 		return picker.hold("当前已是候选")
 	}
-	if cur.HasThreeTimesMark && !normal.HasThreeTimesMark {
+	if options.PreferLowMultiplier && cur.HasThreeTimesMark && !normal.HasThreeTimesMark {
 		return picker.consecutive(curNode, normal, "优先无三倍标记节点")
 	}
 	if cur.EnoughSamples && normal.EnoughSamples && *normal.CombinedScore-*cur.CombinedScore >= options.MinScoreGap {

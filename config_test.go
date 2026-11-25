@@ -22,7 +22,11 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.Stability != DefaultStabilityConfig() || options.Runtime.Interval != time.Minute ||
+	// 发布配置关闭倍率偏好，并将自动冷却覆盖为3分钟。
+	expectedStability := DefaultStabilityConfig()
+	expectedStability.SwitchCooldown = 3 * time.Minute
+	expectedStability.PreferLowMultiplier = false
+	if options.Stability != expectedStability || options.Runtime.Interval != time.Minute ||
 		options.Runtime.Observe || options.Mihomo.RequestTimeout != 10*time.Second || options.Database.BusyTimeout != 5*time.Second {
 		t.Fatalf("发布配置与既有默认行为不一致: %+v", options)
 	}
@@ -38,6 +42,7 @@ database:
   path: data/history.db
   busy_timeout: 2s
 stability:
+  prefer_low_multiplier: true
   history_weight: 0.8
   reliable_rate: 0
   min_score_gap: 0
@@ -49,7 +54,7 @@ stability:
 	if options.Mihomo.Controller != "http://localhost:9098" || options.Mihomo.Group != "Proxies" ||
 		options.Runtime.Interval != time.Minute || !options.Runtime.Observe || options.Database.BusyTimeout != 2*time.Second ||
 		options.Database.Path != filepath.Join(filepath.Dir(path), "data", "history.db") ||
-		math.Abs(options.Stability.RoundWeight-.2) > 1e-12 || options.Stability.ReliableRate != 0 || options.Stability.MinScoreGap != 0 {
+		!options.Stability.PreferLowMultiplier || math.Abs(options.Stability.RoundWeight-.2) > 1e-12 || options.Stability.ReliableRate != 0 || options.Stability.MinScoreGap != 0 {
 		t.Fatalf("覆盖、缺省、显式零值或路径解析错误: %+v", options)
 	}
 }

@@ -19,6 +19,7 @@ database:
   busy_timeout: 5s # SQLite 遇到写锁时的最长等待时间。
 
 stability:
+  prefer_low_multiplier: false # true 优先无3x流量标记节点；false 忽略倍率，按稳定性和延迟评分选择。
   low_latency_ms: 100 # 低延迟评分目标。
   acceptable_ms: 160 # 可接受上限，正好等于上限仍可接受。
   history_rounds: 20 # 本轮之前取得有效批量响应的历史窗口。

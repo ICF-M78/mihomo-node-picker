@@ -133,7 +133,10 @@ func seedRoundHistory(t *testing.T, db *sql.DB, options Config, count int) {
 func TestRunRoundRestartAndConfirmedSwitch(t *testing.T) {
 	options, db := roundTestOptions(t)
 	seedRoundHistory(t, db, options, 5)
-	picker := newTestStabilityPicker(t)
+	picker, err := NewStabilityPicker(options.Stability, options.Runtime.Interval, StabilityState{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	controller := &roundTestController{cur: "cur", nodes: []string{"cur", "other"}, delays: map[string]int{"cur": 200, "other": 140}}
 	first, err := runRound(context.Background(), db, controller.client(), options, picker)
 	if err != nil {

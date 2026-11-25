@@ -389,3 +389,73 @@ func TestStabilityTimeBlocksChooseLaterAndCanDisable(t *testing.T) {
 		t.Fatalf("0应关闭限制: %+v", result.Decision)
 	}
 }
+
+func TestStabilityStartupRebuildsNodeBaseline(t *testing.T) {
+	for _, firstReadUnknown := range []bool{false, true} {
+		input := stabilityFixture(map[string]int{"cur": 80, "other": 90}, 5)
+		state := evaluateStability(t, newTestStabilityPicker(t), input).State
+		picker, err := NewStabilityPicker(DefaultStabilityConfig(), 3*time.Minute, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if firstReadUnknown {
+			unknown := input
+			unknown.Round.StartedAt = unknown.Round.StartedAt.Add(time.Minute)
+			unknown.Round.BatchOK = false
+			unknown.CurNode = ""
+			evaluateStability(t, picker, unknown)
+		}
+		input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+		input.CurNode = "other"
+		first := evaluateStability(t, picker, input)
+		if !first.State.LastExternalSwitchAt.IsZero() || first.State.ConfirmedNode != "other" || !first.Decision.BlockedUntil.IsZero() {
+			t.Fatalf("启动首次读到节点只应重建基准: %+v", first)
+		}
+		input.Round.StartedAt = input.Round.StartedAt.Add(3 * time.Minute)
+		input.CurNode = "cur"
+		changed := evaluateStability(t, picker, input)
+		if changed.Decision.Reason != "外部切换暂停中" {
+			t.Fatalf("运行期间变化仍应暂停: %+v", changed)
+		}
+	}
+}
+
+func TestStabilityMultiplierPreference(t *testing.T) {
+	const triple = "fast 3x流量"
+	for _, prefer := range []bool{true, false} {
+		for _, failed := range []bool{true, false} {
+			options := DefaultStabilityConfig()
+			options.PreferLowMultiplier = prefer
+			picker, err := NewStabilityPicker(options, 3*time.Minute, StabilityState{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			delay := 150
+			if failed {
+				delay = 0
+			}
+			input := stabilityFixture(map[string]int{"cur": delay, "ordinary": 130, triple: 50}, 5)
+			result := evaluateStability(t, picker, input)
+			want := triple
+			if prefer {
+				want = "ordinary"
+			}
+			if result.Decision.NormalCandidate != want || result.Decision.Target != want {
+				t.Fatalf("倍率偏好 %v、故障 %v: %+v", prefer, failed, result.Decision)
+			}
+		}
+	}
+	// 关闭倍率偏好后，普通节点分数仅略好时也必须满足正常分差门槛。
+	options := DefaultStabilityConfig()
+	options.PreferLowMultiplier = false
+	picker, err := NewStabilityPicker(options, 3*time.Minute, StabilityState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := stabilityFixture(map[string]int{triple: 90, "ordinary": 80}, 5)
+	input.CurNode = triple
+	result := evaluateStability(t, picker, input)
+	if result.Decision.Action != "hold" || result.Decision.Count != 0 {
+		t.Fatalf("忽略倍率时不能绕过分差门槛: %+v", result.Decision)
+	}
+}
