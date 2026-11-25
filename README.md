@@ -33,7 +33,7 @@ Clash Verge Rev 的 macOS 节点优选控制台程序。手动启动后立即测
 "$HOME/local/mihomo-node-picker/mihomo-node-picker"
 ```
 
-首次部署还会安装 `config.yaml`，后续更新保留已有配置和密钥文件。只测速、评分和记录建议时，将配置中的 `runtime.observe` 改为 `true`，重启程序生效。
+每次部署都会用项目中的 `config.yaml` 覆盖安装目录配置，密钥文件继续保留。只测速、评分和记录建议时，将配置中的 `runtime.observe` 改为 `true`，重启程序生效。
 
 部署时还会更新启动脚本 `run.sh`，可执行 `sh "$HOME/local/mihomo-node-picker/run.sh"`，固定使用安装目录的程序和配置。旧脚本中的 `-secret-file` 已取消，密钥文件改由配置中的 `mihomo.secret_file` 指定。
 
