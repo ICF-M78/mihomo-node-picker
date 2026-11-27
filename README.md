@@ -24,7 +24,7 @@ Clash Verge Rev 的 macOS 节点优选控制台程序。手动启动后立即测
 在项目根目录执行以下命令，构建并安装到 `$HOME/local/mihomo-node-picker/`。更新时再次执行。
 
 ```sh
-./scripts/deploy.sh
+./scripts/release.sh
 ```
 
 首次部署会在同一目录创建空的 `mihomo.secret`。填入 Clash Verge Rev 的 Mihomo 控制接口密钥，确认 Clash Verge Rev 已启动后，从任意目录手动启动。
