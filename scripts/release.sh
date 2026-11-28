@@ -12,7 +12,12 @@ config_file="$install_dir/config.yaml"
 SKIP_BUILD_SOUND=1 sh ./scripts/build.sh
 mkdir -p "$install_dir"
 install -m 755 ./mihomo-node-picker "$install_path"
+ditto "./节点优选.app" "$install_dir/节点优选.app"
 install -m 755 ./run.sh "$install_dir/run.sh"
+install -m 755 ./scripts/start-with-clash.sh "$install_dir/start-with-clash.sh"
+# 安装时随附项目许可与依赖声明，便于分发构建产物。
+install -m 644 ./LICENSE "$install_dir/LICENSE"
+install -m 644 ./THIRD_PARTY_NOTICES.txt "$install_dir/THIRD_PARTY_NOTICES.txt"
 
 # 每次部署都使用项目配置覆盖安装目录中的配置。
 install -m 644 ./config.yaml "$config_file"

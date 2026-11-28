@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -43,6 +44,8 @@ func main() {
 // run 在前台定期测速和切换，收到中断信号后结束。
 func run() error {
 	configPath := flag.String("config", "", "配置文件路径，默认查找工作目录及可执行文件目录的 config.yaml")
+	background := flag.Bool("background", false, "静默后台启动，输出写入数据库同目录的 picker.log")
+	waitReady := flag.Bool("wait-ready", false, "等待 Mihomo 控制接口和策略组就绪后开始测速")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return fmt.Errorf("不支持位置参数，请使用 -config 指定配置文件")
@@ -51,6 +54,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *background {
+		return startBackground(*configPath, options, *waitReady)
+	}
+	lock, err := lockInstance()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	secret, err := options.ReadSecret()
 	if err != nil {
 		return err
@@ -87,7 +98,7 @@ func run() error {
 		},
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if err := printStartup(os.Stdout, options); err != nil {
@@ -100,16 +111,31 @@ func run() error {
 	}
 	refreshStatus := outputInfo.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
 
+	if err := notifyBackgroundReady(); err != nil {
+		return err
+	}
+	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe}
+	if *waitReady {
+		if err := waitForMihomo(ctx, client, options.Mihomo.Group, &status); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+	}
 	nextRound := time.Now().Add(options.Runtime.Interval)
 	ticker := time.NewTicker(options.Runtime.Interval)
 	defer ticker.Stop()
 
 	// 顺序执行各轮测速，避免上一轮尚未结束时启动下一轮。
 	for ctx.Err() == nil {
+		status.Phase = "measuring"
+		status.publish()
 		if _, err := fmt.Fprintln(os.Stdout, "正在测速…"); err != nil {
 			return err
 		}
 		round, roundErr := runRound(ctx, db, client, options, picker)
+		status.finishRound(round)
 		if err := printRound(os.Stdout, round, options.Stability); err != nil {
 			return err
 		}

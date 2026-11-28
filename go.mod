@@ -1,4 +1,4 @@
-module gitee.com/DongSongg/mihomo-node-picker
+module github.com/ICF-M78/mihomo-node-picker
 
 go 1.24.9
 
