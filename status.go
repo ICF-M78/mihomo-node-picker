@@ -10,11 +10,13 @@ import (
 // menuStatus 是菜单栏读取的运行快照。路径由菜单栏进程提供，每次启动独立使用。
 // 原子替换文件，避免菜单读取到半份 JSON；写入失败仅报告日志，不影响测速。
 type menuStatus struct {
-	Phase     string `json:"phase"`
-	Node      string `json:"node"`
-	LastRound string `json:"last_round"`
-	Error     string `json:"error"`
-	Observe   bool   `json:"observe"`
+	NextRound           string `json:"next_round"`
+	PreferLowMultiplier bool   `json:"prefer_low_multiplier"`
+	Phase               string `json:"phase"`
+	Node                string `json:"node"`
+	LastRound           string `json:"last_round"`
+	Error               string `json:"error"`
+	Observe             bool   `json:"observe"`
 }
 
 func (status menuStatus) publish() {

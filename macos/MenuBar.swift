@@ -6,7 +6,8 @@ import Darwin
 struct PickerStatus: Decodable {
     let phase: String
     let node: String
-    let last_round: String
+    let next_round: String
+    let prefer_low_multiplier: Bool
     let error: String
     let observe: Bool
 }
@@ -19,6 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var terminationSignal: DispatchSourceSignal?
     private var quitting = false
     private var stopping = false
+    private var restarting = false
+    private let modePreferenceKey = "preferLowMultiplier"
+    // 首次启动沿用配置；用户点选后记住菜单栏模式，后续重启继续使用。
+    private var preferLowMultiplier: Bool? {
+        UserDefaults.standard.object(forKey: modePreferenceKey) as? Bool
+    }
     private var startupError = ""
     private var lastStatus: PickerStatus?
     private let sessionDir = FileManager.default.temporaryDirectory.appendingPathComponent("mihomo-picker-" + UUID().uuidString)
@@ -97,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var environment = ProcessInfo.processInfo.environment
             environment["MIHOMO_PICKER_STATUS_FILE"] = statusURL.path
             environment.removeValue(forKey: "MIHOMO_PICKER_READY_FD")
+            environment.removeValue(forKey: "MIHOMO_PICKER_PREFER_LOW_MULTIPLIER")
+            if let preference = preferLowMultiplier {
+                environment["MIHOMO_PICKER_PREFER_LOW_MULTIPLIER"] = preference ? "true" : "false"
+            }
             process.environment = environment
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = logHandle
@@ -110,6 +121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.logHandle?.closeFile()
                     self.logHandle = nil
                     self.stopping = false
+                    // 必须等原子进程退出、释放数据库与单实例锁后，再按新模式启动。
+                    if self.restarting && !self.quitting {
+                        self.restarting = false
+                        self.startPicker()
+                    }
                     self.refresh()
                     if self.quitting { NSApp.reply(toApplicationShouldTerminate: true) }
                 }
@@ -146,18 +162,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let failed = !startupError.isEmpty || (running && lastStatus?.phase == "error")
         statusItem.button?.title = failed ? "!" : (running ? "" : "·")
         statusItem.button?.appearsDisabled = !running
-        statusItem.button?.toolTip = "节点优选 · " + label
+        // 详细错误留在日志和图标提示中，菜单信息区保持简洁。
+        let error = startupError.isEmpty ? (lastStatus?.error ?? "") : startupError
+        statusItem.button?.toolTip = "节点优选 · " + label + (error.isEmpty ? "" : "\n" + error)
         guard let menu = statusItem.menu else { return }
         menu.removeAllItems()
-        addInfo("节点优选 · " + label, to: menu)
-        if running, let process = child { addInfo("进程号 \(process.processIdentifier)", to: menu) }
-        if let snapshot = lastStatus {
-            addInfo(snapshot.observe ? "观察模式" : "自动切换模式", to: menu)
-            if !snapshot.node.isEmpty { addInfo("当前节点 \(snapshot.node)", to: menu) }
-            if !snapshot.last_round.isEmpty { addInfo("最近一轮 \(snapshot.last_round)", to: menu) }
-            if !snapshot.error.isEmpty { addInfo(snapshot.error, to: menu) }
+        var nextRefresh = running ? "正在初始化" : "已停止"
+        if stopping {
+            nextRefresh = "正在停止"
+        } else if running, let snapshot = lastStatus {
+            if snapshot.phase == "measuring" {
+                nextRefresh = "正在测速"
+            } else if snapshot.phase == "waiting_mihomo" {
+                nextRefresh = "等待 Mihomo 就绪"
+            } else if let date = ISO8601DateFormatter().date(from: snapshot.next_round) {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "HH:mm:ss"
+                nextRefresh = date <= Date() ? "即将刷新" : formatter.string(from: date)
+            }
         }
-        if !startupError.isEmpty { addInfo(startupError, to: menu) }
+        addInfo("下一轮刷新 \(nextRefresh)", to: menu)
+        let node = lastStatus?.node ?? ""
+        addInfo("当前节点 \(node.isEmpty ? "等待获取" : node)", to: menu)
+        let saving = preferLowMultiplier ?? lastStatus?.prefer_low_multiplier
+        addAction(saving.map { $0 ? "省流模式" : "极速模式" } ?? "正在读取模式…",
+                  #selector(toggleMode), to: menu, enabled: saving != nil && !stopping)
         menu.addItem(.separator())
         addAction("查看日志", #selector(openLog), to: menu)
         addAction(running ? "停止优选" : "启动优选", running ? #selector(stopPicker) : #selector(startPicker), to: menu, enabled: !stopping)
@@ -180,6 +209,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) { refresh() }
+    // 模式按钮显示当前模式，点击后切换，并正常重启测速进程使其生效。
+    @objc private func toggleMode() {
+        guard !stopping, let saving = preferLowMultiplier ?? lastStatus?.prefer_low_multiplier else { return }
+        UserDefaults.standard.set(!saving, forKey: modePreferenceKey)
+        if child?.isRunning == true {
+            restarting = true
+            stopPicker()
+        } else {
+            refresh()
+        }
+    }
     @objc private func openLog() { NSWorkspace.shared.open(logURL) }
     @objc private func stopPicker() {
         guard let process = child, process.isRunning else { return }

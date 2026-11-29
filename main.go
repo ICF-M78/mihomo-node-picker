@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -53,6 +54,14 @@ func run() error {
 	options, err := LoadConfig(*configPath)
 	if err != nil {
 		return err
+	}
+	// 菜单栏选择独立保存为应用偏好，只覆盖本次子进程，不改写用户配置。
+	if preference := os.Getenv("MIHOMO_PICKER_PREFER_LOW_MULTIPLIER"); preference != "" {
+		preferLowMultiplier, err := strconv.ParseBool(preference)
+		if err != nil {
+			return fmt.Errorf("菜单栏模式无效: %w", err)
+		}
+		options.Stability.PreferLowMultiplier = preferLowMultiplier
 	}
 	if *background {
 		return startBackground(*configPath, options, *waitReady)
@@ -114,7 +123,7 @@ func run() error {
 	if err := notifyBackgroundReady(); err != nil {
 		return err
 	}
-	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe}
+	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe, PreferLowMultiplier: options.Stability.PreferLowMultiplier}
 	if *waitReady {
 		if err := waitForMihomo(ctx, client, options.Mihomo.Group, &status); err != nil {
 			if ctx.Err() != nil {
@@ -130,11 +139,13 @@ func run() error {
 	// 顺序执行各轮测速，避免上一轮尚未结束时启动下一轮。
 	for ctx.Err() == nil {
 		status.Phase = "measuring"
+		status.NextRound = ""
 		status.publish()
 		if _, err := fmt.Fprintln(os.Stdout, "正在测速…"); err != nil {
 			return err
 		}
 		round, roundErr := runRound(ctx, db, client, options, picker)
+		status.NextRound = nextRound.Format(time.RFC3339)
 		status.finishRound(round)
 		if err := printRound(os.Stdout, round, options.Stability); err != nil {
 			return err
