@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var quitting = false
     private var stopping = false
     private var restarting = false
+    // 切换目标只用于展示进度；新进程回报实际模式后才更新勾选。
+    private var switchingMode: Bool?
     private let modePreferenceKey = "preferLowMultiplier"
     // 首次启动沿用配置；用户点选后记住菜单栏模式，后续重启继续使用。
     private var preferLowMultiplier: Bool? {
@@ -117,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self = self else { return }
                     if !self.stopping && process.terminationStatus != 0 {
                         self.startupError = "程序异常退出（\(process.terminationStatus)），请查看日志"
+                        self.switchingMode = nil
                     }
                     self.logHandle?.closeFile()
                     self.logHandle = nil
@@ -134,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try process.run()
         } catch {
             startupError = "启动失败，\(error.localizedDescription)"
+            switchingMode = nil
             logHandle?.closeFile()
             logHandle = nil
         }
@@ -145,6 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastStatus = snapshot
         }
         let running = child?.isRunning == true
+        if running && !stopping, let target = switchingMode,
+           lastStatus?.prefer_low_multiplier == target {
+            switchingMode = nil
+        }
         var label = "已停止"
         if running {
             label = "正在初始化"
@@ -184,9 +192,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addInfo("下一轮刷新 \(nextRefresh)", to: menu)
         let node = lastStatus?.node ?? ""
         addInfo("当前节点 \(node.isEmpty ? "等待获取" : node)", to: menu)
-        let saving = preferLowMultiplier ?? lastStatus?.prefer_low_multiplier
-        addAction(saving.map { $0 ? "省流模式" : "极速模式" } ?? "正在读取模式…",
-                  #selector(toggleMode), to: menu, enabled: saving != nil && !stopping)
+        // 运行时以子进程快照为准，停止时展示下次启动会使用的偏好。
+        let saving = running || stopping ? lastStatus?.prefer_low_multiplier : preferLowMultiplier ?? lastStatus?.prefer_low_multiplier
+        if let target = switchingMode {
+            addInfo("正在切换到\(target ? "省流优先" : "性能优先")…", to: menu)
+        } else if saving == nil {
+            addInfo("正在读取模式…", to: menu)
+        }
+        let modeEnabled = saving != nil && !stopping && switchingMode == nil
+        addMode("省流优先", saving: true, selected: saving == true, enabled: modeEnabled, to: menu)
+        addMode("性能优先", saving: false, selected: saving == false, enabled: modeEnabled, to: menu)
         menu.addItem(.separator())
         addAction("查看日志", #selector(openLog), to: menu)
         addAction(running ? "停止优选" : "启动优选", running ? #selector(stopPicker) : #selector(startPicker), to: menu, enabled: !stopping)
@@ -209,11 +224,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) { refresh() }
-    // 模式按钮显示当前模式，点击后切换，并正常重启测速进程使其生效。
-    @objc private func toggleMode() {
-        guard !stopping, let saving = preferLowMultiplier ?? lastStatus?.prefer_low_multiplier else { return }
-        UserDefaults.standard.set(!saving, forKey: modePreferenceKey)
+    private func addMode(_ title: String, saving: Bool, selected: Bool, enabled: Bool, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
+        item.target = self
+        item.tag = saving ? 1 : 0
+        item.state = selected ? .on : .off
+        item.isEnabled = enabled
+        menu.addItem(item)
+    }
+
+    // 点击明确的目标模式；重复选择当前模式不会重启测速进程。
+    @objc private func selectMode(_ sender: NSMenuItem) {
+        guard !stopping, switchingMode == nil else { return }
+        let saving = sender.tag == 1
+        let current = child?.isRunning == true ? lastStatus?.prefer_low_multiplier : preferLowMultiplier ?? lastStatus?.prefer_low_multiplier
+        guard let current = current, current != saving else { return }
+        UserDefaults.standard.set(saving, forKey: modePreferenceKey)
         if child?.isRunning == true {
+            switchingMode = saving
             restarting = true
             stopPicker()
         } else {
