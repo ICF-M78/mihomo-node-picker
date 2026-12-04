@@ -30,7 +30,12 @@ func openHistory(options DatabaseConfig) (*sql.DB, error) {
 		return nil, err
 	}
 
-	dsn := url.URL{Scheme: "file", Path: absolutePath, RawQuery: fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)", options.BusyTimeout/time.Millisecond)}
+	databasePath := filepath.ToSlash(absolutePath)
+	volume := filepath.VolumeName(absolutePath)
+	if len(volume) == 2 && volume[1] == ':' {
+		databasePath = "/" + databasePath
+	}
+	dsn := url.URL{Scheme: "file", Path: databasePath, RawQuery: fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=foreign_keys(1)", options.BusyTimeout/time.Millisecond)}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err

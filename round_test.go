@@ -99,6 +99,7 @@ func roundTestOptions(t *testing.T) (Config, *sql.DB) {
 	options.Mihomo.TestURL = "https://example.com"
 	options.Database.Path = filepath.Join(t.TempDir(), "history.db")
 	options.Runtime.Interval = 3 * time.Minute
+	options.Runtime.Observe = false // 真切换分支只使用离线控制器替身。
 	db, err := openHistory(options.Database)
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,9 @@
+//go:build !windows
+
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -29,11 +32,24 @@ func lockInstance() (*os.File, error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("优选程序已在运行，请先停止原实例")
+			return nil, errInstanceRunning
 		}
 		return nil, fmt.Errorf("获取进程锁: %w", err)
 	}
 	return file, nil
+}
+
+func reportRunError(err error) {
+	fmt.Fprintln(os.Stderr, err)
+}
+
+func runInteractive(ctx context.Context, options Config, waitReady bool) error {
+	outputInfo, err := os.Stdout.Stat()
+	if err != nil {
+		return err
+	}
+	refreshStatus := outputInfo.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+	return runPicker(ctx, options, waitReady, os.Stdout, refreshStatus, nil, notifyBackgroundReady)
 }
 
 // startBackground 拉起独立会话中的子进程，收到初始化成功通知才报告启动成功。

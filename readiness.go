@@ -3,14 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
 	"time"
 )
 
 // waitForMihomo 等待已鉴权的控制接口和目标策略组可读，期间不产生测速轮次。
 // 检查失败按两秒重试，日志只在错误变化时输出，收到停止信号立即取消等待。
-func waitForMihomo(ctx context.Context, client mihomoClient, group string, status *menuStatus) error {
-	fmt.Fprintln(os.Stdout, "等待 Mihomo 控制接口和策略组就绪…")
+func waitForMihomo(ctx context.Context, client mihomoClient, group string, status *menuStatus, output io.Writer) error {
+	fmt.Fprintln(output, "等待 Mihomo 控制接口和策略组就绪…")
 	previousError := ""
 	for {
 		err := checkMihomoReady(ctx, client, group)
@@ -18,7 +18,7 @@ func waitForMihomo(ctx context.Context, client mihomoClient, group string, statu
 			status.Phase = "starting"
 			status.Error = ""
 			status.publish()
-			fmt.Fprintln(os.Stdout, "Mihomo 已就绪，开始测速")
+			fmt.Fprintln(output, "Mihomo 已就绪，开始测速")
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -28,7 +28,7 @@ func waitForMihomo(ctx context.Context, client mihomoClient, group string, statu
 		status.Error = err.Error()
 		status.publish()
 		if previousError != status.Error {
-			fmt.Fprintln(os.Stdout, "等待 Mihomo:", status.Error)
+			fmt.Fprintln(output, "等待 Mihomo:", status.Error)
 			previousError = status.Error
 		}
 		timer := time.NewTimer(2 * time.Second)

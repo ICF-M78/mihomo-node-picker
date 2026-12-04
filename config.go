@@ -163,7 +163,7 @@ func resolveConfigPath(baseDir, path string) (string, error) {
 
 // Validate 校验网络地址、时间及算法参数；配置错误必须在连接接口或创建数据库前发现。
 func (options Config) Validate() error {
-	if !validateURL(options.Mihomo.Controller, true) || !validateURL(options.Mihomo.TestURL, false) ||
+	if (!validateURL(options.Mihomo.Controller, true) && !validNamedPipeController(options.Mihomo.Controller)) || !validateURL(options.Mihomo.TestURL, false) ||
 		strings.TrimSpace(options.Mihomo.Group) == "" {
 		return fmt.Errorf("mihomo 的 controller、group 或 test_url 无效")
 	}

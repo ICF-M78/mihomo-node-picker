@@ -1,6 +1,6 @@
 # Mihomo Node Picker
 
-面向 macOS 的 Mihomo 节点自动优选工具，适合与 Clash Verge Rev 配合使用。结合本轮延迟和历史可靠性选择节点，减少线路波动时的手动切换。支持终端、后台和菜单栏运行。
+Mihomo 节点自动优选工具，适合与 Clash Verge Rev 配合使用。结合本轮延迟和历史可靠性选择节点，减少线路波动时的手动切换。macOS 支持终端、后台和菜单栏，Windows 11 amd64 支持系统托盘。
 
 启动后立即测速，默认每 1 分钟执行一轮，结果保存在本机 SQLite 数据库。测速衡量的是请求延迟，不是下载带宽；本项目不提供代理节点或订阅，也不包含 Mihomo 内核。
 
@@ -8,9 +8,45 @@
 
 ## 快速开始
 
+### 发布 Windows 测试源码
+
+当前 Windows 移植由目标机器上的 Codex 接续。macOS 端执行：
+
+```sh
+bash scripts/release-windows.sh
+```
+
+脚本使用本机 `.env.windows-release` 中的 SMB 连接，当前发布目标为 `192.168.12.77`，无需输入账号密码。按原有部署方式，打包、复制并解压覆盖到固定目录 `services/mihomo-node-picker/`，已有 `config.yaml`、密钥、数据库和日志保留。本机连接配置已被 Git 忽略，不随包分发。共享目录中的 ZIP 包在解压后删除。
+
+这是源码交接包。包内配置默认启用观察模式，不包含 Mihomo 密钥、历史数据库或日志。Windows 构建和使用方式见下节。
+
+### Windows 11 amd64
+
+从本地源码目录用 Go 1.24.9 或更高版本构建。构建后运行 EXE 无需安装 Go。
+
+~~~powershell
+.\scripts\build-windows.ps1
+~~~
+
+输出位于 dist/windows-amd64，也可通过 -OutputDirectory 指定其他本地目录。构建只在首次创建目标目录配置，后续更新保留 config.yaml。更新 EXE 前先从托盘退出。
+
+编辑输出目录的 config.yaml，把 mihomo.group 设为 Clash 中的实际手动选择组，并配置控制接口。HTTP 接口继续使用原有地址和密钥文件配置。若 Clash Verge 使用本机命名管道，将形如 \\.\pipe\<名称> 的实际管道写成 npipe://./pipe/<名称>。可在 PowerShell 查看当前运行的管道：
+
+~~~powershell
+[IO.Directory]::EnumerateFiles('\\.\pipe\') | Where-Object { $_ -match '\\verge-mihomo-' }
+~~~
+
+服务模式与 Sidecar 模式的活动管道名称可能不同。先保持 runtime.observe: true，观察模式会测速、评分和记录建议。配置相对路径以 config.yaml 所在目录为基准。
+
+双击 mihomo-node-picker.exe 启动，Windows 通知区域可能把图标放在隐藏图标中。托盘菜单显示模式、状态、当前节点和下轮时间，并可查看日志或退出。程序会等待 Mihomo 和策略组就绪，再执行第一轮。对默认 Windows 配置，history.db 和 picker.log 保存在部署目录。
+
+随 Clash Verge Rev 2.5.10 启动时，在「设置 → Verge 基础设置 → 启动脚本」选择部署目录的 start-with-clash.bat。脚本启动托盘程序后立即返回，等待接口的工作由托盘程序完成。重复启动沿用原实例。取消联动时清空该设置，已运行的托盘程序可独立退出。
+
+实测该版本的启动脚本路径包含空格时，PowerShell 会把路径拆开。请将随 Clash 启动的部署目录放在无空格路径，例如当前用户的 AppData/Local/mihomo-node-picker/app。直接运行 EXE 支持中文和空格路径。
+
 ### 准备环境
 
-- macOS，已安装并配置好 Clash Verge Rev（或兼容的 Mihomo 控制接口）。菜单栏使用 AppKit，其他系统暂未提供安装与验证支持。
+- macOS，已安装并配置好 Clash Verge Rev（或兼容的 Mihomo 控制接口）。菜单栏使用 AppKit。Windows 构建方式见上节。
 - Go 1.24.9 或更高版本，以及 Git。可从 [Go 官网](https://go.dev/dl/)安装 Go。
 - Xcode Command Line Tools，提供菜单栏构建需要的 Swift 编译器。未安装时执行 `xcode-select --install`，在系统弹窗中完成安装。
 
@@ -44,7 +80,7 @@ runtime:
 
 如果控制接口没有设置密钥，将 `secret_file` 设为 `""`，并确保 `MIHOMO_SECRET` 未设置；程序不会接受空的密钥文件。
 
-**仓库默认配置会自动切换节点。首次使用建议先设为 `observe: true`，确认选中的策略组和候选符合预期，再改为 `false` 并重启。**
+**macOS 仓库配置默认自动切换；Windows 模板和源码交接包默认观察模式。首次使用先确认策略组与候选，再将 observe 改为 false 并重启以启用自动切换。**
 
 ### 启动
 

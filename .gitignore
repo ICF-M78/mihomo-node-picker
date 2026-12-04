@@ -1,6 +1,7 @@
 # 构建产物
 /mihomo-node-picker
 /节点优选.app/
+/dist/
 
 # 本地凭据与运行记录
 *.secret

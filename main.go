@@ -2,15 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
 )
+
+var errInstanceRunning = errors.New("优选程序已在运行，请先停止原实例")
 
 type roundResult struct {
 	ID                int64
@@ -37,7 +42,7 @@ type roundResult struct {
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		reportRunError(err)
 		os.Exit(1)
 	}
 }
@@ -66,11 +71,24 @@ func run() error {
 	if *background {
 		return startBackground(*configPath, options, *waitReady)
 	}
+	return runWithLock(options, *waitReady)
+}
+
+func runWithLock(options Config, waitReady bool) error {
 	lock, err := lockInstance()
 	if err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, errInstanceRunning) {
+			return nil
+		}
 		return err
 	}
 	defer lock.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runInteractive(ctx, options, waitReady)
+}
+
+func runPicker(ctx context.Context, options Config, waitReady bool, output io.Writer, refreshStatus bool, publish func(menuStatus), ready func() error) error {
 	secret, err := options.ReadSecret()
 	if err != nil {
 		return err
@@ -96,7 +114,7 @@ func run() error {
 	defer transport.CloseIdleConnections()
 
 	client := mihomoClient{
-		baseURL: options.Mihomo.Controller,
+		baseURL: configureController(transport, options.Mihomo.Controller),
 		secret:  secret,
 		http: &http.Client{
 			Transport: transport,
@@ -107,27 +125,21 @@ func run() error {
 		},
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	if err := printStartup(os.Stdout, options); err != nil {
+	if err := printStartup(output, options); err != nil {
 		return err
 	}
-
-	outputInfo, err := os.Stdout.Stat()
-	if err != nil {
-		return err
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
 	}
-	refreshStatus := outputInfo.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
-
-	if err := notifyBackgroundReady(); err != nil {
-		return err
-	}
-	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe, PreferLowMultiplier: options.Stability.PreferLowMultiplier}
-	if *waitReady {
-		if err := waitForMihomo(ctx, client, options.Mihomo.Group, &status); err != nil {
+	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe, PreferLowMultiplier: options.Stability.PreferLowMultiplier, onPublish: publish}
+	status.publish()
+	if waitReady {
+		if err := waitForMihomo(ctx, client, options.Mihomo.Group, &status, output); err != nil {
 			if ctx.Err() != nil {
-				return nil
+				_, err := fmt.Fprintln(output, "测速已停止")
+				return err
 			}
 			return err
 		}
@@ -141,13 +153,13 @@ func run() error {
 		status.Phase = "measuring"
 		status.NextRound = ""
 		status.publish()
-		if _, err := fmt.Fprintln(os.Stdout, "正在测速…"); err != nil {
+		if _, err := fmt.Fprintln(output, "正在测速…"); err != nil {
 			return err
 		}
 		round, roundErr := runRound(ctx, db, client, options, picker)
 		status.NextRound = nextRound.Format(time.RFC3339)
 		status.finishRound(round)
-		if err := printRound(os.Stdout, round, options.Stability); err != nil {
+		if err := printRound(output, round, options.Stability); err != nil {
 			return err
 		}
 		if roundErr != nil {
@@ -157,12 +169,12 @@ func run() error {
 			break
 		}
 
-		scheduledAt, err := waitForNextRound(ctx, os.Stdout, ticker.C, nextRound, refreshStatus)
+		scheduledAt, err := waitForNextRound(ctx, output, ticker.C, nextRound, refreshStatus)
 		if err != nil {
 			return err
 		}
 		nextRound = scheduledAt.Add(options.Runtime.Interval)
 	}
-	_, err = fmt.Fprintln(os.Stdout, "测速已停止")
+	_, err = fmt.Fprintln(output, "测速已停止")
 	return err
 }

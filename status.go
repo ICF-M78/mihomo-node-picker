@@ -17,9 +17,13 @@ type menuStatus struct {
 	LastRound           string `json:"last_round"`
 	Error               string `json:"error"`
 	Observe             bool   `json:"observe"`
+	onPublish           func(menuStatus)
 }
 
 func (status menuStatus) publish() {
+	if status.onPublish != nil {
+		status.onPublish(status)
+	}
 	path := os.Getenv("MIHOMO_PICKER_STATUS_FILE")
 	if path == "" {
 		return
@@ -29,7 +33,7 @@ func (status menuStatus) publish() {
 		err = os.WriteFile(path+".tmp", data, 0600)
 	}
 	if err == nil {
-		err = os.Rename(path+".tmp", path)
+		err = replaceStatusFile(path+".tmp", path)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "更新菜单栏状态失败:", err)

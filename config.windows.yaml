@@ -1,0 +1,11 @@
+# 首次运行前填入本机 Mihomo 控制接口。可使用 HTTP 或 Windows 本机命名管道。
+mihomo:
+  controller: "http://127.0.0.1:9097"
+  group: "Proxies"
+  secret_file: ""
+
+runtime:
+  observe: true
+
+database:
+  path: "history.db"

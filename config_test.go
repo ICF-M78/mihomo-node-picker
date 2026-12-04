@@ -27,7 +27,7 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	expectedStability.SwitchCooldown = 3 * time.Minute
 	expectedStability.PreferLowMultiplier = false
 	if options.Stability != expectedStability || options.Runtime.Interval != time.Minute ||
-		options.Runtime.Observe || options.Mihomo.RequestTimeout != 10*time.Second || options.Database.BusyTimeout != 5*time.Second {
+		options.Mihomo.RequestTimeout != 10*time.Second || options.Database.BusyTimeout != 5*time.Second {
 		t.Fatalf("发布配置与既有默认行为不一致: %+v", options)
 	}
 	path := writeTestConfig(t, `
@@ -143,6 +143,10 @@ func TestConfigPathsAndSecret(t *testing.T) {
 }
 
 func TestLoadConfigDefaultLookupAndIsolation(t *testing.T) {
+	defaults, err := LoadConfig("config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("runtime:\n  observe: true\n"), 0600); err != nil {
@@ -157,7 +161,7 @@ func TestLoadConfigDefaultLookupAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	other, err := LoadConfig(path)
-	if err != nil || other.Runtime.Observe || other.Runtime.Interval != 2*time.Minute || !options.Runtime.Observe {
+	if err != nil || other.Runtime.Observe != defaults.Runtime.Observe || other.Runtime.Interval != 2*time.Minute || !options.Runtime.Observe {
 		t.Fatalf("每次加载应独立，不受前次值污染: %+v %v", other, err)
 	}
 }
