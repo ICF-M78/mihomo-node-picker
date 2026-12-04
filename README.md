@@ -38,9 +38,11 @@ bash scripts/release-windows.sh
 
 服务模式与 Sidecar 模式的活动管道名称可能不同。先保持 runtime.observe: true，观察模式会测速、评分和记录建议。配置相对路径以 config.yaml 所在目录为基准。
 
-双击 mihomo-node-picker.exe 启动，Windows 通知区域可能把图标放在隐藏图标中。托盘菜单显示模式、状态、当前节点和下轮时间，并可查看日志或退出。程序会等待 Mihomo 和策略组就绪，再执行第一轮。对默认 Windows 配置，history.db 和 picker.log 保存在部署目录。
+双击 mihomo-node-picker.exe 启动，Windows 通知区域可能把白色圆底、黑色梯子图标放在隐藏图标中。托盘菜单显示模式、状态、当前节点和下轮时间，并可查看日志或退出。程序会等待 Mihomo 和策略组就绪，再执行第一轮。对默认 Windows 配置，history.db 和 picker.log 保存在部署目录。
 
 随 Clash Verge Rev 2.5.10 启动时，在「设置 → Verge 基础设置 → 启动脚本」选择部署目录的 start-with-clash.bat。脚本启动托盘程序后立即返回，等待接口的工作由托盘程序完成。重复启动沿用原实例。取消联动时清空该设置，已运行的托盘程序可独立退出。
+
+Windows 联动脚本使用 ShellExecute 启动独立 GUI 程序。旧版 BAT 的 start 命令会让优选进程继承 Clash 捕获的 stdout/stderr 管道，脚本进程虽然已退出，Clash 仍可能等待管道 EOF，直到优选退出才继续创建托盘。验收时应确认脚本退出且两条输出管道关闭。当前通过 PowerShell 内联命令设置 UseShellExecute=true，避免修改系统执行策略。
 
 实测该版本的启动脚本路径包含空格时，PowerShell 会把路径拆开。请将随 Clash 启动的部署目录放在无空格路径，例如当前用户的 AppData/Local/mihomo-node-picker/app。直接运行 EXE 支持中文和空格路径。
 

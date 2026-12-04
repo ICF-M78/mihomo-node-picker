@@ -30,7 +30,6 @@ const (
 	nifTip         = 4
 	nifShowTip     = 0x80
 	notifyVersion  = 4
-	idiApplication = 32512
 	mfDisabled     = 0x0003
 	mfSeparator    = 0x0800
 	tpmRightButton = 0x0002
@@ -52,7 +51,6 @@ var (
 	dispatchMessage       = user32.NewProc("DispatchMessageW")
 	postMessage           = user32.NewProc("PostMessageW")
 	postQuitMessage       = user32.NewProc("PostQuitMessage")
-	loadIcon              = user32.NewProc("LoadIconW")
 	createPopupMenu       = user32.NewProc("CreatePopupMenu")
 	appendMenu            = user32.NewProc("AppendMenuW")
 	destroyMenu           = user32.NewProc("DestroyMenu")
@@ -180,7 +178,12 @@ func (tray *windowsTray) open() (func(), error) {
 		return nil, fmt.Errorf("创建托盘窗口: %w", err)
 	}
 	tray.window = window
-	icon, _, _ := loadIcon.Call(0, idiApplication)
+	icon, err := createTrayIcon()
+	if err != nil {
+		destroyWindow.Call(window)
+		unregister()
+		return nil, err
+	}
 	tray.icon = notificationIcon{
 		Size: uint32(unsafe.Sizeof(notificationIcon{})), Window: window, ID: 1,
 		Flags: nifMessage | nifIcon | nifTip | nifShowTip, Callback: wmTrayIcon,
@@ -188,12 +191,14 @@ func (tray *windowsTray) open() (func(), error) {
 	}
 	copy(tray.icon.Tip[:], windows.StringToUTF16(trayTitle))
 	if !tray.addIcon() {
+		user32.NewProc("DestroyIcon").Call(icon)
 		destroyWindow.Call(window)
 		unregister()
 		return nil, fmt.Errorf("无法添加系统托盘图标")
 	}
 	return func() {
 		shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&tray.icon)))
+		user32.NewProc("DestroyIcon").Call(icon)
 		destroyWindow.Call(window)
 		unregister()
 	}, nil

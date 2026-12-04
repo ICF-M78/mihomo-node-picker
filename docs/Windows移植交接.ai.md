@@ -14,7 +14,7 @@
 
 - 后台与单实例逻辑已拆为 `background_unix.go`、`platform_windows.go` 等平台文件，保留 macOS 行为。
 - `main.go` 通过信号取消测速并正常收尾。Windows 托盘需要正常停止通道，退出时等待子进程完成数据库收尾。如果实现模式切换，也需要先正常停止再启动。
-- `tray_windows.go` 已实现同进程托盘与测速，正常退出等待数据库关闭。托盘当前使用 Windows 系统默认应用图标，并非 macOS 梯子图标；右键有查看日志与退出。无需对齐 macOS 完整菜单。
+- `tray_windows.go` 已实现同进程托盘与测速，正常退出等待数据库关闭。托盘已改用白色圆底黑色梯子图标，复用 macOS 原素材；右键有查看日志与退出。无需对齐 macOS 完整菜单。
 - 已实现 Windows SQLite 文件 URI 与状态快照替换，并增加本地命名管道控制接口支持。Windows 端报告相关测试通过。
 - 原 `scripts/build.sh`、`scripts/release.sh`、`run.sh` 是 macOS 入口，不直接在 Windows 上执行。
 
@@ -36,5 +36,15 @@
 
 - Windows Codex 报告：Windows 11 amd64 / Clash Verge Rev 2.5.10，托盘、单实例、正常退出与随 Clash 启动已验证；14 轮观察模式测速，每轮 58 个节点，数据库完整性正常。开发端未重复执行 Windows 真机验证。
 - macOS 开发端已取回源码并备份。go test、go vet、Windows GUI 及测试交叉编译通过；macOS 终端、后台、Swift 菜单栏各完成一轮本机模拟控制器观察测速，正常停止与 SQLite 完整性通过。正式运行实例未受影响。
-- 用户截图中隐藏图标区出现通用程序图标，与当前托盘实现一致；托盘逐项鼠标交互、Clash Verge 自身图标消失的原因仍需 Windows 现场核查，不能据此判断 Clash 是否退出。
+- 原截图中的通用图标已由梯子图标替换；Windows 端已定位并修复 Clash 初始化被输出管道拖住的问题，复验记录见下节。托盘逐项鼠标交互仍待单独确认。
 - Windows 实际安装目录为 %LOCALAPPDATA%\mihomo-node-picker\app，使用命名管道；服务模式和 Sidecar 管道名不同。实际安装配置、凭据和数据库保留在 Windows 本机。真实节点切换仍未授权。
+
+## Windows 现场复测与修复
+- 已从共享目录同步 macOS 重新发布的源码，保留本地开发副本与部署备份。
+- 复现了旧启动 BAT 的 stdout/stderr 句柄继承问题。Clash 等待 output().await，旧优选退出后，日志随即出现 System tray created successfully。
+- 修复 scripts/start-with-clash.bat，改用 PowerShell 内联 ProcessStartInfo 并设置 UseShellExecute=true。仅把 start 的输出重定向到 NUL 不能解除所有继承句柄。最终冷启动测试中脚本退出及两条捕获管道关闭共约378ms，优选继续运行。
+- 用户报告默认托盘图标空白。新增 tray_icon_windows.go，复用 macos/StatusIcon.png，在内存生成白色圆底黑色梯子图标，透明圆外和平滑边缘。用户已确认满意。替换了默认系统图标，并负责释放自建 HICON。
+- Windows测试、go vet、GUI构建通过，部署配置SHA256保持一致，命名管道、数据库和日志保留，继续observe=true。
+- 程序正常关闭与SQLite收尾已多次通过消息关闭路径验证。用户已确认图标正常并满意，菜单逐项鼠标测试未取得单独反馈。
+- 本次未重启Clash，使用原进程恢复后的日志和带输出捕获的独立启动测试验证问题。真实节点切换仍未授权。
+- macOS 开发端已取回本次启动脚本与图标修复；本机 go test、go vet 和 Windows amd64 GUI/测试交叉编译、Windows go vet 通过。378ms 启动管道验证来自 Windows 端报告，本机未重跑该真机检查。
