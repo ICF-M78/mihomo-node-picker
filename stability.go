@@ -327,7 +327,7 @@ func (picker *StabilityPicker) fingerprint(input StabilityInput) string {
 		Options  StabilityConfig
 		Mode     string
 		Interval time.Duration
-	}{1, input.Round.Context, picker.options, input.Mode, picker.interval}
+	}{2, input.Round.Context, picker.options, input.Mode, picker.interval}
 	data, _ := json.Marshal(value) // 配置已校验为有限数，结构中没有不可序列化的类型。
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
@@ -441,7 +441,7 @@ func bestStabilityScore(scores []StabilityScore, eligible func(StabilityScore) b
 	var best *StabilityScore
 	for index := range scores {
 		score := &scores[index]
-		if eligible(*score) && (best == nil || less(*score, *best)) {
+		if !excludedNode(score.Name) && eligible(*score) && (best == nil || less(*score, *best)) {
 			best = score
 		}
 	}
@@ -557,6 +557,13 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 	}
 	if !hasValid {
 		return picker.hold("全组无有效结果")
+	}
+	if excludedNode(curNode) {
+		target, pool := stabilityRecoveryCandidate(scores, curNode, picker.options.PreferLowMultiplier)
+		if target == nil {
+			return picker.hold("当前节点已排除，无可用替代节点")
+		}
+		return picker.immediate(target, "当前节点已排除", pool)
 	}
 	if cur == nil || !cur.RoundValid {
 		target, pool := stabilityRecoveryCandidate(scores, curNode, picker.options.PreferLowMultiplier)

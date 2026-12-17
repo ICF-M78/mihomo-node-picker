@@ -147,6 +147,47 @@ func TestStabilityDecisionBranches(t *testing.T) {
 	}
 }
 
+func TestExcludedTrafficNode(t *testing.T) {
+	const excluded = "香港4.5x流量 04 CN2"
+	for _, tc := range []struct {
+		name    string
+		delays  map[string]int
+		history int
+		want    string
+	}{
+		{"正常候选", map[string]int{"cur": 130, excluded: 40, "other": 80}, 5, "other"},
+		{"严重变慢", map[string]int{"cur": 400, excluded: 40, "other": 80}, 5, "other"},
+		{"无历史改善", map[string]int{"cur": 400, excluded: 40, "other": 200}, 0, "other"},
+		{"故障恢复", map[string]int{"cur": 0, excluded: 40, "other": 200}, 0, "other"},
+		{"仅排除节点有效", map[string]int{"cur": 0, excluded: 40}, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := evaluateStability(t, newTestStabilityPicker(t), stabilityFixture(tc.delays, tc.history))
+			if result.Decision.Target != tc.want || result.Decision.NormalCandidate == excluded {
+				t.Fatalf("排除节点后判断不符合预期: %+v", result.Decision)
+			}
+			if len(result.Scores) != len(tc.delays) {
+				t.Fatal("排除节点仍应保留测速评分")
+			}
+		})
+	}
+	if !excludedNode("香港4.5X流量") || excludedNode("香港3x流量") {
+		t.Fatal("倍率标记匹配不符合预期")
+	}
+	input := stabilityFixture(map[string]int{excluded: 40, "other": 200}, 0)
+	input.CurNode = excluded
+	decision := evaluateStability(t, newTestStabilityPicker(t), input).Decision
+	if decision.Action != "suggest" || decision.Target != "other" || decision.Reason != "当前节点已排除" {
+		t.Fatalf("当前节点已排除时应切离: %+v", decision)
+	}
+	input = stabilityFixture(map[string]int{excluded: 40}, 0)
+	input.CurNode = excluded
+	decision = evaluateStability(t, newTestStabilityPicker(t), input).Decision
+	if decision.Action != "hold" || decision.Target != "" {
+		t.Fatalf("没有替代节点时应保持: %+v", decision)
+	}
+}
+
 func TestStabilityConsecutiveAndRecovery(t *testing.T) {
 	input := stabilityFixture(map[string]int{"cur": 200, "other": 140}, 0)
 	picker := newTestStabilityPicker(t)

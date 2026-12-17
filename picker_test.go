@@ -26,6 +26,16 @@ func TestPickCandidate(t *testing.T) {
 			want:    premium,
 		},
 		{
+			name:    "排除4.5倍节点",
+			results: []measurement{{"香港4.5x流量", 40, "ok"}, {ordinary, 200, "ok"}},
+			want:    ordinary,
+		},
+		{
+			name:    "仅4.5倍节点有效",
+			results: []measurement{{"香港4.5x流量", 40, "ok"}},
+			want:    "",
+		},
+		{
 			name:    "全部测速失败",
 			results: []measurement{{ordinary, 0, "failed"}, {premium, 0, "missing"}},
 			want:    "",

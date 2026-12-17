@@ -5,6 +5,10 @@ import "strings"
 // threeTimesTrafficMarker 是节点名称中的三倍流量标记。
 const threeTimesTrafficMarker = "3x流量"
 
+func excludedNode(name string) bool {
+	return strings.Contains(strings.ToLower(name), "4.5x流量")
+}
+
 type measurement struct {
 	name   string
 	delay  int
@@ -17,7 +21,7 @@ func pickCandidate(measurements []measurement, threshold int) string {
 	bestRank := 3
 
 	for _, result := range measurements {
-		if result.status != "ok" {
+		if result.status != "ok" || excludedNode(result.name) {
 			continue
 		}
 
