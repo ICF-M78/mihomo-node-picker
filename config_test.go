@@ -34,6 +34,8 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("发布配置与既有默认行为不一致: %+v", options)
 	}
 	path := writeTestConfig(t, `
+include_names: ["新加坡", "日本"]
+exclude_names: ["香港"]
 mihomo:
   controller: http://localhost:9098/
   secret_file: ""
@@ -46,8 +48,6 @@ database:
   busy_timeout: 2s
 stability:
   prefer_low_multiplier: true
-  include_names: ["新加坡", "日本"]
-  exclude_names: ["香港"]
   history_weight: 0.8
   reliable_rate: 0
   min_score_gap: 0
@@ -78,7 +78,7 @@ func TestLoadConfigRejectsInvalid(t *testing.T) {
 		{"无效时间", "runtime:\n  interval: tomorrow"},
 		{"非正间隔", "runtime:\n  interval: 0s"},
 		{"带凭据地址", "mihomo:\n  controller: http://user:pass@localhost:9097"},
-		{"空筛选词", "stability:\n  include_names: [' ']"},
+		{"空筛选词", "include_names: [' ']"},
 		{"空组", "mihomo:\n  group: ' '"},
 		{"HTTP超时过短", "mihomo:\n  request_timeout: 5s"},
 		{"回读超时无效", "mihomo:\n  readback_timeout: 0s"},

@@ -197,7 +197,7 @@ sh "$HOME/local/mihomo-node-picker/run.sh" -background
 
 ## 稳定性优选规则
 
-可在 `stability.include_names` 和 `stability.exclude_names` 中填写节点名称关键词，例如 `include_names: ["新加坡"]`、`exclude_names: ["香港"]`。匹配区分大小写；包含列表非空时，节点须包含其中任一词，排除列表命中任一词则不参与选择，排除优先。两个列表默认为空，修改配置后重启生效。
+可在 配置文件最外层的 `include_names` 和 `exclude_names` 中填写节点名称关键词，例如 `include_names: ["新加坡"]`、`exclude_names: ["香港"]`。匹配区分大小写；包含列表非空时，节点须包含其中任一词，排除列表命中任一词则不参与选择，排除优先。两个列表默认为空，修改配置后重启生效。
 
 筛选只影响自动选点，所有节点仍测速并保存历史。当前节点不符合筛选时，冷却及外部切换暂停结束后会切换到有效候选；没有符合条件的有效节点时保持当前节点。
 

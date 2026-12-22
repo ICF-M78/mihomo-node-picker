@@ -13,8 +13,8 @@ import (
 
 // StabilityConfig 是稳定性算法参数，默认值来自伪代码，支持运行时配置。
 type StabilityConfig struct {
-	IncludeNames          []string      `yaml:"include_names"`
-	ExcludeNames          []string      `yaml:"exclude_names"`
+	IncludeNames          []string      `yaml:"-"`
+	ExcludeNames          []string      `yaml:"-"`
 	PreferLowMultiplier   bool          `yaml:"prefer_low_multiplier"` // true 优先无三倍标记节点；false 按评分公平竞争。
 	LowLatencyMS          int           `yaml:"low_latency_ms"`
 	AcceptableMS          int           `yaml:"acceptable_ms"`

@@ -17,10 +17,12 @@ import (
 // Config 是各模块共用的类型化配置。启动时加载一次，再按值传给各模块。
 // 文件路径已转为绝对路径，时间字段已解析，配置中不保存真实密钥。
 type Config struct {
-	Mihomo    MihomoConfig    `yaml:"mihomo"`
-	Runtime   RuntimeConfig   `yaml:"runtime"`
-	Database  DatabaseConfig  `yaml:"database"`
-	Stability StabilityConfig `yaml:"stability"`
+	IncludeNames []string        `yaml:"include_names"`
+	ExcludeNames []string        `yaml:"exclude_names"`
+	Mihomo       MihomoConfig    `yaml:"mihomo"`
+	Runtime      RuntimeConfig   `yaml:"runtime"`
+	Database     DatabaseConfig  `yaml:"database"`
+	Stability    StabilityConfig `yaml:"stability"`
 }
 
 type MihomoConfig struct {
@@ -74,6 +76,8 @@ func LoadConfig(path string) (Config, error) {
 	if err := decodeConfig(data, &options); err != nil {
 		return Config{}, fmt.Errorf("解析配置文件: %w", err)
 	}
+	options.Stability.IncludeNames = options.IncludeNames
+	options.Stability.ExcludeNames = options.ExcludeNames
 	options.Mihomo.Controller = strings.TrimRight(options.Mihomo.Controller, "/")
 	options.Stability.RoundWeight = 1 - options.Stability.HistoryWeight
 	if err := options.Validate(); err != nil {
