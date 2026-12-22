@@ -500,3 +500,36 @@ func TestStabilityMultiplierPreference(t *testing.T) {
 		t.Fatalf("忽略倍率时不能绕过分差门槛: %+v", result.Decision)
 	}
 }
+
+func TestNodeNameFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		include, exclude []string
+		cur              string
+		delays           map[string]int
+		history          int
+		want             string
+	}{
+		{"排除正常候选", nil, []string{"香港"}, "cur", map[string]int{"cur": 130, "香港": 40, "新加坡": 80}, 5, "新加坡"},
+		{"只选包含词", []string{"新加坡", "日本"}, nil, "cur", map[string]int{"cur": 0, "香港": 40, "新加坡": 90}, 0, "新加坡"},
+		{"排除优先", []string{"新加坡"}, []string{"流量"}, "cur", map[string]int{"cur": 0, "新加坡流量": 40, "新加坡": 90}, 0, "新加坡"},
+		{"无匹配候选", []string{"日本"}, nil, "cur", map[string]int{"cur": 0, "香港": 40}, 0, ""},
+		{"当前节点被排除", nil, []string{"香港"}, "香港", map[string]int{"香港": 30, "新加坡": 200}, 0, "新加坡"},
+		{"改善候选", []string{"新加坡"}, nil, "新加坡旧", map[string]int{"新加坡旧": 400, "香港": 40, "新加坡新": 200}, 0, "新加坡新"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := DefaultStabilityConfig()
+			options.IncludeNames, options.ExcludeNames = tc.include, tc.exclude
+			picker, err := NewStabilityPicker(options, 3*time.Minute, StabilityState{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := stabilityFixture(tc.delays, tc.history)
+			input.CurNode = tc.cur
+			result := evaluateStability(t, picker, input)
+			if result.Decision.Target != tc.want || len(result.Scores) != len(tc.delays) {
+				t.Fatalf("筛选结果不符合预期: %+v", result)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -26,7 +27,9 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	expectedStability := DefaultStabilityConfig()
 	expectedStability.SwitchCooldown = 3 * time.Minute
 	expectedStability.PreferLowMultiplier = false
-	if options.Stability != expectedStability || options.Runtime.Interval != time.Minute ||
+	expectedStability.IncludeNames = []string{}
+	expectedStability.ExcludeNames = []string{}
+	if !reflect.DeepEqual(options.Stability, expectedStability) || options.Runtime.Interval != time.Minute ||
 		options.Mihomo.RequestTimeout != 10*time.Second || options.Database.BusyTimeout != 5*time.Second {
 		t.Fatalf("发布配置与既有默认行为不一致: %+v", options)
 	}
@@ -43,6 +46,8 @@ database:
   busy_timeout: 2s
 stability:
   prefer_low_multiplier: true
+  include_names: ["新加坡", "日本"]
+  exclude_names: ["香港"]
   history_weight: 0.8
   reliable_rate: 0
   min_score_gap: 0
@@ -54,7 +59,8 @@ stability:
 	if options.Mihomo.Controller != "http://localhost:9098" || options.Mihomo.Group != "Proxies" ||
 		options.Runtime.Interval != time.Minute || !options.Runtime.Observe || options.Database.BusyTimeout != 2*time.Second ||
 		options.Database.Path != filepath.Join(filepath.Dir(path), "data", "history.db") ||
-		!options.Stability.PreferLowMultiplier || math.Abs(options.Stability.RoundWeight-.2) > 1e-12 || options.Stability.ReliableRate != 0 || options.Stability.MinScoreGap != 0 {
+		!options.Stability.PreferLowMultiplier || !reflect.DeepEqual(options.Stability.IncludeNames, []string{"新加坡", "日本"}) ||
+		!reflect.DeepEqual(options.Stability.ExcludeNames, []string{"香港"}) || math.Abs(options.Stability.RoundWeight-.2) > 1e-12 || options.Stability.ReliableRate != 0 || options.Stability.MinScoreGap != 0 {
 		t.Fatalf("覆盖、缺省、显式零值或路径解析错误: %+v", options)
 	}
 }
@@ -72,6 +78,7 @@ func TestLoadConfigRejectsInvalid(t *testing.T) {
 		{"无效时间", "runtime:\n  interval: tomorrow"},
 		{"非正间隔", "runtime:\n  interval: 0s"},
 		{"带凭据地址", "mihomo:\n  controller: http://user:pass@localhost:9097"},
+		{"空筛选词", "stability:\n  include_names: [' ']"},
 		{"空组", "mihomo:\n  group: ' '"},
 		{"HTTP超时过短", "mihomo:\n  request_timeout: 5s"},
 		{"回读超时无效", "mihomo:\n  readback_timeout: 0s"},

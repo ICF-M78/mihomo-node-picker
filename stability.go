@@ -13,6 +13,8 @@ import (
 
 // StabilityConfig 是稳定性算法参数，默认值来自伪代码，支持运行时配置。
 type StabilityConfig struct {
+	IncludeNames          []string      `yaml:"include_names"`
+	ExcludeNames          []string      `yaml:"exclude_names"`
 	PreferLowMultiplier   bool          `yaml:"prefer_low_multiplier"` // true 优先无三倍标记节点；false 按评分公平竞争。
 	LowLatencyMS          int           `yaml:"low_latency_ms"`
 	AcceptableMS          int           `yaml:"acceptable_ms"`
@@ -46,6 +48,11 @@ func DefaultStabilityConfig() StabilityConfig {
 
 // Validate 在创建算法时校验参数，拒绝 NaN 和无穷值。
 func (options StabilityConfig) Validate() error {
+	for _, word := range append(slices.Clone(options.IncludeNames), options.ExcludeNames...) {
+		if strings.TrimSpace(word) == "" {
+			return fmt.Errorf("节点名称筛选词不能为空")
+		}
+	}
 	if options.LowLatencyMS <= 0 || options.AcceptableMS <= options.LowLatencyMS ||
 		options.HistoryRounds < 1 || options.MinSamples < 1 || options.MinSamples > options.HistoryRounds ||
 		options.ConsecutiveRounds < 1 || options.MinImprovementMS < 0 || options.SevereMinDelayMS < 1 {
@@ -298,19 +305,46 @@ func (picker *StabilityPicker) Evaluate(input StabilityInput) (StabilityEvaluati
 	for _, name := range nodes {
 		scores = append(scores, picker.score(name, round.Results[name], history))
 	}
-	normal := normalStabilityCandidate(scores, picker.options.PreferLowMultiplier)
+	candidates := make([]StabilityScore, 0, len(scores))
+	for _, score := range scores {
+		if picker.eligibleNode(score.Name) {
+			candidates = append(candidates, score)
+		}
+	}
+	normal := normalStabilityCandidate(candidates, picker.options.PreferLowMultiplier)
 	var decision StabilityDecision
 	if reason, until := picker.switchBlock(round.StartedAt); reason != "" {
 		// 时间限制覆盖故障恢复与严重变慢，期间不积累连续次数。
 		decision = picker.hold(reason)
 		decision.BlockedUntil = until
 	} else {
-		decision = picker.decide(input.CurNode, scores, normal)
+		decision = picker.decide(input.CurNode, scores, candidates, normal)
 	}
 	if normal != nil {
 		decision.NormalCandidate = normal.Name
 	}
 	return StabilityEvaluation{Scores: scores, Decision: decision, State: picker.State()}, nil
+}
+
+// eligibleNode 同时应用包含和排除规则，保留既有高倍率排除规则。
+func (picker *StabilityPicker) eligibleNode(name string) bool {
+	if excludedNode(name) {
+		return false
+	}
+	for _, word := range picker.options.ExcludeNames {
+		if strings.Contains(name, word) {
+			return false
+		}
+	}
+	if len(picker.options.IncludeNames) == 0 {
+		return true
+	}
+	for _, word := range picker.options.IncludeNames {
+		if strings.Contains(name, word) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizedStabilityNodes(nodes []string) []string {
@@ -546,7 +580,7 @@ func (picker *StabilityPicker) consecutive(curNode string, target *StabilityScor
 }
 
 // decide 严格按无结果、故障恢复、严重变慢、超上限、可接受的顺序判断。
-func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, normal *StabilityScore) StabilityDecision {
+func (picker *StabilityPicker) decide(curNode string, scores, candidates []StabilityScore, normal *StabilityScore) StabilityDecision {
 	var cur *StabilityScore
 	hasValid := false
 	for index := range scores {
@@ -558,15 +592,15 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 	if !hasValid {
 		return picker.hold("全组无有效结果")
 	}
-	if excludedNode(curNode) {
-		target, pool := stabilityRecoveryCandidate(scores, curNode, picker.options.PreferLowMultiplier)
+	if !picker.eligibleNode(curNode) {
+		target, pool := stabilityRecoveryCandidate(candidates, curNode, picker.options.PreferLowMultiplier)
 		if target == nil {
 			return picker.hold("当前节点已排除，无可用替代节点")
 		}
 		return picker.immediate(target, "当前节点已排除", pool)
 	}
 	if cur == nil || !cur.RoundValid {
-		target, pool := stabilityRecoveryCandidate(scores, curNode, picker.options.PreferLowMultiplier)
+		target, pool := stabilityRecoveryCandidate(candidates, curNode, picker.options.PreferLowMultiplier)
 		if target == nil {
 			return picker.hold("无恢复候选")
 		}
@@ -581,7 +615,7 @@ func (picker *StabilityPicker) decide(curNode string, scores []StabilityScore, n
 	if *cur.DelayMS > options.AcceptableMS {
 		target := normal
 		if target == nil {
-			target = stabilityImprovementCandidate(scores, curNode)
+			target = stabilityImprovementCandidate(candidates, curNode)
 		}
 		if target == nil || target.Name == curNode {
 			return picker.hold("无改善候选")
