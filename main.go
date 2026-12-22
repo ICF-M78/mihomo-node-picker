@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -68,10 +69,29 @@ func run() error {
 		}
 		options.Stability.PreferLowMultiplier = preferLowMultiplier
 	}
+	if raw, ok := os.LookupEnv("MIHOMO_PICKER_NAME_FILTER"); ok {
+		if err := applyNameFilter(&options, raw); err != nil {
+			return err
+		}
+	}
 	if *background {
 		return startBackground(*configPath, options, *waitReady)
 	}
 	return runWithLock(options, *waitReady)
+}
+
+// applyNameFilter 应用菜单栏保存的筛选偏好，空列表表示不限制。
+func applyNameFilter(options *Config, raw string) error {
+	var filter struct {
+		Include []string `json:"include"`
+		Exclude []string `json:"exclude"`
+	}
+	if err := json.Unmarshal([]byte(raw), &filter); err != nil || filter.Include == nil || filter.Exclude == nil {
+		return fmt.Errorf("菜单栏节点筛选设置无效")
+	}
+	options.Stability.IncludeNames = filter.Include
+	options.Stability.ExcludeNames = filter.Exclude
+	return options.Stability.Validate()
 }
 
 func runWithLock(options Config, waitReady bool) error {
@@ -133,7 +153,7 @@ func runPicker(ctx context.Context, options Config, waitReady bool, output io.Wr
 			return err
 		}
 	}
-	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe, PreferLowMultiplier: options.Stability.PreferLowMultiplier, onPublish: publish}
+	status := menuStatus{Phase: "starting", Observe: options.Runtime.Observe, PreferLowMultiplier: options.Stability.PreferLowMultiplier, IncludeNames: options.Stability.IncludeNames, ExcludeNames: options.Stability.ExcludeNames, onPublish: publish}
 	status.publish()
 	if waitReady {
 		if err := waitForMihomo(ctx, client, options.Mihomo.Group, &status, output); err != nil {

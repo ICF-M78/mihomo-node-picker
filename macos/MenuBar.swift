@@ -10,6 +10,8 @@ struct PickerStatus: Decodable {
     let prefer_low_multiplier: Bool
     let error: String
     let observe: Bool
+    let include_names: [String]?
+    let exclude_names: [String]?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -24,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 切换目标只用于展示进度；新进程回报实际模式后才更新勾选。
     private var switchingMode: Bool?
     private let modePreferenceKey = "preferLowMultiplier"
+    private let filterPreferenceKey = "nodeNameFilter"
     // 首次启动沿用配置；用户点选后记住菜单栏模式，后续重启继续使用。
     private var preferLowMultiplier: Bool? {
         UserDefaults.standard.object(forKey: modePreferenceKey) as? Bool
@@ -109,6 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             environment.removeValue(forKey: "MIHOMO_PICKER_PREFER_LOW_MULTIPLIER")
             if let preference = preferLowMultiplier {
                 environment["MIHOMO_PICKER_PREFER_LOW_MULTIPLIER"] = preference ? "true" : "false"
+            }
+            environment.removeValue(forKey: "MIHOMO_PICKER_NAME_FILTER")
+            if let filter = UserDefaults.standard.dictionary(forKey: filterPreferenceKey),
+               let data = try? JSONSerialization.data(withJSONObject: filter),
+               let value = String(data: data, encoding: .utf8) {
+                environment["MIHOMO_PICKER_NAME_FILTER"] = value
             }
             process.environment = environment
             process.standardInput = FileHandle.nullDevice
@@ -203,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addMode("省流优先", saving: true, selected: saving == true, enabled: modeEnabled, to: menu)
         addMode("性能优先", saving: false, selected: saving == false, enabled: modeEnabled, to: menu)
         menu.addItem(.separator())
+        addAction("节点筛选…", #selector(editNodeFilter), to: menu, enabled: !stopping && (lastStatus != nil || UserDefaults.standard.dictionary(forKey: filterPreferenceKey) != nil))
         addAction("查看日志", #selector(openLog), to: menu)
         addAction(running ? "停止优选" : "启动优选", running ? #selector(stopPicker) : #selector(startPicker), to: menu, enabled: !stopping)
         addAction("退出", #selector(quit), to: menu)
@@ -248,6 +258,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refresh()
         }
     }
+    // 空输入表示不限制；中文或英文逗号分隔多个关键词。
+    @objc private func editNodeFilter() {
+        let saved = UserDefaults.standard.dictionary(forKey: filterPreferenceKey)
+        let include = saved?["include"] as? [String] ?? lastStatus?.include_names ?? []
+        let exclude = saved?["exclude"] as? [String] ?? lastStatus?.exclude_names ?? []
+        let alert = NSAlert()
+        alert.messageText = "节点筛选"
+        alert.informativeText = "多个关键词用逗号分隔，留空表示不限制。排除优先。"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 92))
+        let includeLabel = NSTextField(labelWithString: "只选择包含")
+        includeLabel.frame = NSRect(x: 0, y: 65, width: 100, height: 20)
+        let includeField = NSTextField(string: include.joined(separator: "，"))
+        includeField.placeholderString = "例如：新加坡"
+        includeField.frame = NSRect(x: 105, y: 62, width: 230, height: 24)
+        let excludeLabel = NSTextField(labelWithString: "排除包含")
+        excludeLabel.frame = NSRect(x: 0, y: 25, width: 100, height: 20)
+        let excludeField = NSTextField(string: exclude.joined(separator: "，"))
+        excludeField.placeholderString = "例如：香港"
+        excludeField.frame = NSRect(x: 105, y: 22, width: 230, height: 24)
+        [includeLabel, includeField, excludeLabel, excludeField].forEach { view.addSubview($0) }
+        alert.accessoryView = view
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        func words(_ text: String) -> [String] {
+            text.components(separatedBy: CharacterSet(charactersIn: ",，"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        let newInclude = words(includeField.stringValue)
+        let newExclude = words(excludeField.stringValue)
+        guard newInclude != include || newExclude != exclude else { return }
+        UserDefaults.standard.set(["include": newInclude, "exclude": newExclude], forKey: filterPreferenceKey)
+        if child?.isRunning == true {
+            restarting = true
+            stopPicker()
+        } else {
+            refresh()
+        }
+    }
+
     @objc private func openLog() { NSWorkspace.shared.open(logURL) }
     @objc private func stopPicker() {
         guard let process = child, process.isRunning else { return }
